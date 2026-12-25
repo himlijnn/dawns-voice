@@ -1,0 +1,150 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "[0-9]*.[0-9]*.[0-9]*"
+      - "v[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. 1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Package (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows x64
+            platform: Windows_x64
+          - os: ubuntu-latest
+            label: Linux x64
+            platform: Linux_x64
+          - os: macos-latest
+            label: macOS arm64
+            platform: macOS_arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux audio & Qt 6 dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build qt6-base-dev libasound2-dev libpulse-dev libgl1-mesa-dev zip
+
+      - name: Install macOS Ninja & Qt 6
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja qt@6
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix qt@6)" >> "$GITHUB_ENV"
+
+      - name: Install Windows Qt 6 + MinGW + Ninja
+        if: runner.os == 'Windows'
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.*"
+          host: "windows"
+          target: "desktop"
+          arch: "win64_mingw"
+          install-deps: "true"
+          tools: "tools_mingw,tools_ninja"
+
+      - name: Build & package (Windows x64)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\scripts\package_win.ps1 -Version "${{ steps.ver.outputs.version }}"
+
+      - name: Build & package (macOS arm64)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          QT_PREFIX="$(brew --prefix qt@6)"
+          cmake --preset release -DCMAKE_PREFIX_PATH="$QT_PREFIX" -DDAWN_APP_VERSION="$VER"
+          cmake --build --preset release
+          "$QT_PREFIX/bin/macdeployqt" build/DawnsVoice.app
+          codesign --force --deep --sign - build/DawnsVoice.app
+          mkdir -p dist/stage
+          cp -R build/DawnsVoice.app dist/stage/
+          (cd dist/stage && zip -ry "../DawnsVoice_${VER}_macOS_arm64.zip" .)
+
+      - name: Build & package (Linux x64)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          cmake --preset release -DDAWN_APP_VERSION="$VER"
+          cmake --build --preset release
+          mkdir -p dist/stage
+          cp build/DawnsVoice dist/stage/
+          (cd dist/stage && zip -r "../DawnsVoice_${VER}_Linux_x64.zip" .)
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/DawnsVoice_*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release tag
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Download all platform archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Dawn's Voice ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            release-assets/*.zip
+            release-assets/SHA256SUMS.txt
