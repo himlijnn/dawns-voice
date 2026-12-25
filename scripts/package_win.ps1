@@ -30,7 +30,9 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 
 # Resolve Qt6 prefix from parameter, environment variables, or PATH
 if ([string]::IsNullOrWhiteSpace($QtDir)) {
-    if (-not [string]::IsNullOrWhiteSpace($env:Qt6_DIR)) {
+    if (-not [string]::IsNullOrWhiteSpace($env:QT_ROOT_DIR)) {
+        $QtDir = $env:QT_ROOT_DIR
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:Qt6_DIR)) {
         $QtDir = $env:Qt6_DIR
     } elseif (-not [string]::IsNullOrWhiteSpace($env:CMAKE_PREFIX_PATH)) {
         $QtDir = ($env:CMAKE_PREFIX_PATH -split ';')[0]
@@ -42,9 +44,25 @@ if ([string]::IsNullOrWhiteSpace($QtDir)) {
     }
 }
 if (-not [string]::IsNullOrWhiteSpace($QtDir)) {
+    # Normalize if Qt6_DIR points to <prefix>\lib\cmake\Qt6
+    if ((Test-Path (Join-Path $QtDir "Qt6Config.cmake")) -and (-not (Test-Path (Join-Path $QtDir "bin")))) {
+        $QtDir = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $QtDir))
+    }
     $qtBin = Join-Path $QtDir "bin"
     if ((Test-Path $qtBin) -and ($env:PATH -notlike "*$qtBin*")) {
         $env:PATH = "$qtBin;$env:PATH"
+    }
+    # Add Qt-installed Tools (MinGW & Ninja from install-qt-action) if present alongside QtDir
+    $qtTools = Join-Path (Split-Path -Parent (Split-Path -Parent $QtDir)) "Tools"
+    if (Test-Path $qtTools) {
+        foreach ($toolDir in @(
+            (Get-ChildItem -Path $qtTools -Directory -Filter "mingw*" -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName "bin" }),
+            (Join-Path $qtTools "Ninja")
+        )) {
+            if ($toolDir -and (Test-Path $toolDir) -and ($env:PATH -notlike "*$toolDir*")) {
+                $env:PATH = "$toolDir;$env:PATH"
+            }
+        }
     }
 }
 

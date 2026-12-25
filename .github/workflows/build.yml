@@ -47,6 +47,12 @@ jobs:
           brew install ninja qt@6
           echo "CMAKE_PREFIX_PATH=$(brew --prefix qt@6)" >> "$GITHUB_ENV"
 
+      - name: Setup Python 3.12 (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Install Windows Qt 6 + MinGW + Ninja
         if: runner.os == 'Windows'
         uses: jurplel/install-qt-action@v4
@@ -55,8 +61,8 @@ jobs:
           host: 'windows'
           target: 'desktop'
           arch: 'win64_mingw'
-          install-deps: 'true'
-          tools: 'tools_mingw,tools_ninja'
+          setup-python: 'false'
+          tools: 'tools_mingw1310,qt.tools.win64_mingw1310 tools_ninja,qt.tools.ninja'
 
       - name: Build & package (Windows x64)
         if: runner.os == 'Windows'
