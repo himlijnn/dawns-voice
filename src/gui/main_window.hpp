@@ -9,6 +9,9 @@
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDoubleSpinBox>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -19,6 +22,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLinearGradient>
+#include <QListWidget>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMenuBar>
@@ -27,24 +31,32 @@
 #include <QPalette>
 #include <QPixmap>
 #include <QProcess>
+#include <QProgressBar>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QShortcut>
 #include <QSlider>
+#include <QSpinBox>
 #include <QStyle>
 #include <QStyleFactory>
 #include <QStyleHints>
 #include <QSystemTrayIcon>
 #include <QTabWidget>
 #include <QTimer>
+#include <QToolTip>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <filesystem>
 #include <functional>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "core/audio_host.hpp"
@@ -121,8 +133,14 @@ namespace dawn::gui
             trayIconBypass_ = createTrayStatusIcon(QColor(245, 158, 11));
             setWindowIcon(appIcon_);
             QApplication::setWindowIcon(appIcon_);
-            setMinimumSize(400, 300);
-            resize(560, 440);
+            setMinimumSize(460, 420);
+            resize(std::max(460, prefs_.windowWidth), std::max(420, prefs_.windowHeight));
+
+            resizeSaveTimer_ = new QTimer(this);
+            resizeSaveTimer_->setSingleShot(true);
+            resizeSaveTimer_->setInterval(400);
+            connect(resizeSaveTimer_, &QTimer::timeout, this, [this]
+                    { dawn::ConfigStore::savePreferences(prefs_); });
 
             buildMenus();
             buildTrayIcon();
@@ -131,10 +149,11 @@ namespace dawn::gui
             auto *root = new QVBoxLayout(central);
             root->setSpacing(8);
 
-            // Main 3-tab layout: [General] + [Preset Config] + [Shortcuts]
+            // Main 4-tab layout: [General] + [Preset Config] + [Audio Processing] + [Shortcuts]
             mainTabs_ = new QTabWidget(central);
             mainTabs_->addTab(buildGeneralTab(), "");
             mainTabs_->addTab(buildPresetConfigTab(), "");
+            mainTabs_->addTab(buildAudioProcessingTab(), "");
             mainTabs_->addTab(buildShortcutsTab(), "");
             root->addWidget(mainTabs_, 1);
 
@@ -168,6 +187,7 @@ namespace dawn::gui
 
         ~MainWindow() override
         {
+            stopBatchWorker();
             host_.stop();
             if (trayIcon_)
                 trayIcon_->hide();
@@ -197,8 +217,25 @@ namespace dawn::gui
             updateTrayState();
         }
 
+        void resizeEvent(QResizeEvent *event) override
+        {
+            QMainWindow::resizeEvent(event);
+            if (isVisible() && !isMaximized() && !isMinimized())
+            {
+                prefs_.windowWidth = width();
+                prefs_.windowHeight = height();
+                if (resizeSaveTimer_)
+                    resizeSaveTimer_->start();
+            }
+        }
+
         void closeEvent(QCloseEvent *event) override
         {
+            if (resizeSaveTimer_ && resizeSaveTimer_->isActive())
+            {
+                resizeSaveTimer_->stop();
+                dawn::ConfigStore::savePreferences(prefs_);
+            }
             if (!reallyQuit_ && prefs_.minimizeToTray && trayIcon_ && QSystemTrayIcon::isSystemTrayAvailable())
             {
                 hide();
@@ -315,7 +352,7 @@ namespace dawn::gui
 
         void showAboutDialog()
         {
-            AboutDialog dlg(lang_, currentIsDark_, this);
+            AboutDialog dlg(lang_, currentIsDark_, collectAllPlaybackIndices(), this);
             dlg.exec();
         }
 
@@ -519,10 +556,15 @@ namespace dawn::gui
                 defaultStyleName_.compare("windowsvista", Qt::CaseInsensitive) == 0 ||
                 defaultStyleName_.compare("windows", Qt::CaseInsensitive) == 0;
 
+            QPalette appPal = isDark ? makeModernDarkPalette() : defaultSystemPalette_;
+            const QColor mutedColor = appPal.color(QPalette::Disabled, QPalette::WindowText);
+            const QColor tipTextColor = isDark ? QColor(212, 212, 212) : QColor(87, 87, 87);
+            appPal.setColor(QPalette::All, QPalette::ToolTipText, tipTextColor);
+
             if (isDark && styleLacksDarkMode)
             {
                 QApplication::setStyle(new PolishedProxyStyle(QStyleFactory::create("Fusion")));
-                QApplication::setPalette(makeModernDarkPalette());
+                QApplication::setPalette(appPal);
             }
             else
             {
@@ -533,16 +575,24 @@ namespace dawn::gui
                         QApplication::setStyle(new PolishedProxyStyle(s));
                     }
                 }
-                if (isDark)
-                {
-                    QApplication::setPalette(makeModernDarkPalette());
-                }
-                else
-                {
-                    // Restore the true OS startup palette (NOT style()->standardPalette(),
-                    // which returns classic Win98 beige #D4D0C8 on Windows!).
-                    QApplication::setPalette(defaultSystemPalette_);
-                }
+                // Restore the true OS startup palette (NOT style()->standardPalette(),
+                // which returns classic Win98 beige #D4D0C8 on Windows!).
+                QApplication::setPalette(appPal);
+            }
+
+            QPalette tipPal = QToolTip::palette();
+            tipPal.setColor(QPalette::All, QPalette::ToolTipText, tipTextColor);
+            if (isDark)
+                tipPal.setColor(QPalette::All, QPalette::ToolTipBase, QColor(48, 48, 48));
+            else
+                tipPal.setColor(QPalette::All, QPalette::ToolTipBase, defaultSystemPalette_.color(QPalette::ToolTipBase));
+            QToolTip::setPalette(tipPal);
+
+            const QString mutedCss = QStringLiteral("color: %1;").arg(mutedColor.name());
+            for (QLabel *lbl : {stftWinHintLbl_, presetHintLbl_, batchStatusLbl_, shortcutsHintLbl_})
+            {
+                if (lbl)
+                    lbl->setStyleSheet(mutedCss);
             }
 
             applyNativeWindowDarkTitleBar(this, isDark);
@@ -571,7 +621,7 @@ namespace dawn::gui
         {
             auto *page = new QWidget();
             auto *layout = new QVBoxLayout(page);
-            layout->setContentsMargins(4, 4, 4, 4);
+            layout->setContentsMargins(9, 9, 9, 9);
             layout->setSpacing(8);
 
             ioBox_ = new QGroupBox(page);
@@ -589,8 +639,25 @@ namespace dawn::gui
             extraOutLayout_ = new QVBoxLayout();
             extraOutLayout_->setContentsMargins(0, 0, 0, 0);
             extraOutLayout_->setSpacing(6);
-            lowLatCheck_ = new QCheckBox(ioBox_);
-            lowLatCheck_->setChecked(prefs_.lowLatency);
+
+            stftWinLbl_ = new QLabel(ioBox_);
+            stftWinSlider_ = new QSlider(Qt::Horizontal, ioBox_);
+            stftWinSlider_->setRange(5, 24); // 25..120 ms in 5 ms steps
+            stftWinSpin_ = new QSpinBox(ioBox_);
+            stftWinSpin_->setRange(25, 120);
+            stftWinSpin_->setSingleStep(5);
+            stftWinSpin_->setSuffix(" ms");
+            stftWinSpin_->setMinimumWidth(72);
+            const int initWinMs = std::clamp(static_cast<int>(std::round(prefs_.stftWindowMs)), 25, 120);
+            stftWinSlider_->setValue(initWinMs / 5);
+            stftWinSpin_->setValue(initWinMs);
+            stftWinHintLbl_ = new QLabel(ioBox_);
+            stftWinHintLbl_->setWordWrap(true);
+            {
+                QPalette hp = stftWinHintLbl_->palette();
+                hp.setColor(QPalette::WindowText, hp.color(QPalette::Disabled, QPalette::WindowText));
+                stftWinHintLbl_->setPalette(hp);
+            }
 
             startBtn_ = new QPushButton(ioBox_);
             bypassBtn_ = new QPushButton(ioBox_);
@@ -605,7 +672,15 @@ namespace dawn::gui
             ioGrid->addWidget(outCombo_, 1, 1, 1, 2);
             ioGrid->addWidget(addOutBtn_, 1, 3);
             ioGrid->addLayout(extraOutLayout_, 2, 0, 1, 4);
-            ioGrid->addWidget(lowLatCheck_, 3, 0, 1, 4);
+
+            auto *winRow = new QHBoxLayout();
+            winRow->setContentsMargins(0, 0, 0, 0);
+            winRow->setSpacing(6);
+            winRow->addWidget(stftWinSlider_, 1);
+            winRow->addWidget(stftWinSpin_);
+            ioGrid->addWidget(stftWinLbl_, 3, 0);
+            ioGrid->addLayout(winRow, 3, 1, 1, 3);
+            ioGrid->addWidget(stftWinHintLbl_, 4, 0, 1, 4);
 
             auto *btnRow = new QHBoxLayout();
             btnRow->addWidget(startBtn_);
@@ -613,13 +688,15 @@ namespace dawn::gui
             btnRow->addSpacing(12);
             btnRow->addWidget(activePresetBadge_);
             btnRow->addStretch();
-            ioGrid->addLayout(btnRow, 4, 0, 1, 4);
+            ioGrid->addLayout(btnRow, 5, 0, 1, 4);
             ioGrid->setColumnStretch(1, 1);
             layout->addWidget(ioBox_);
 
-            // Restore persisted extra output device rows
+            // Restore persisted extra output device rows (capped at 15 total outputs)
             for (int devIdx : prefs_.extraPlaybackDeviceIndices)
             {
+                if (1 + extraOutRows_.size() >= kMaxOutputDevices)
+                    break;
                 addExtraOutputRow(devIdx, false);
             }
 
@@ -683,11 +760,21 @@ namespace dawn::gui
                 trayBypassAct_->blockSignals(false);
             }
             updateBypassVisualState(); });
-            connect(lowLatCheck_, &QCheckBox::toggled, this, [this](bool on)
+            connect(stftWinSlider_, &QSlider::valueChanged, this, [this](int pos)
                     {
-            prefs_.lowLatency = on;
-            dawn::ConfigStore::savePreferences(prefs_);
-            restartLiveIfRunning(); });
+            const int ms = pos * 5;
+            stftWinSpin_->blockSignals(true);
+            stftWinSpin_->setValue(ms);
+            stftWinSpin_->blockSignals(false);
+            prefs_.stftWindowMs = static_cast<float>(ms);
+            dawn::ConfigStore::savePreferences(prefs_); });
+            connect(stftWinSpin_, qOverload<int>(&QSpinBox::valueChanged), this, [this](int ms)
+                    {
+            stftWinSlider_->blockSignals(true);
+            stftWinSlider_->setValue(std::clamp(static_cast<int>(std::round(ms / 5.0)), 5, 24));
+            stftWinSlider_->blockSignals(false);
+            prefs_.stftWindowMs = static_cast<float>(ms);
+            dawn::ConfigStore::savePreferences(prefs_); });
             connect(inCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int)
                     {
             prefs_.captureDeviceIndex = inCombo_->currentData().toInt();
@@ -711,10 +798,11 @@ namespace dawn::gui
             page->setBackgroundRole(QPalette::Base);
             page->setAutoFillBackground(false);
             auto *layout = new QVBoxLayout(page);
-            layout->setContentsMargins(4, 4, 4, 4);
-            layout->setSpacing(6);
+            layout->setContentsMargins(9, 9, 9, 9);
+            layout->setSpacing(8);
 
             presetBox_ = new QGroupBox(page);
+            presetBox_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             auto *presetVBox = new QVBoxLayout(presetBox_);
             presetVBox->setSpacing(6);
 
@@ -740,10 +828,14 @@ namespace dawn::gui
 
             presetVBox->addLayout(presetTopRow);
             presetVBox->addLayout(presetBtnRow);
+
+            presetHintLbl_ = new QLabel(presetBox_);
+            presetHintLbl_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+            presetVBox->addWidget(presetHintLbl_);
             layout->addWidget(presetBox_);
 
             paramSubTabs_ = new QTabWidget(page);
-            paramSubTabs_->setDocumentMode(true);
+            paramSubTabs_->setMinimumHeight(100);
             paramSubTabs_->addTab(wrapInScrollArea(buildPreprocTab()), "");
             paramSubTabs_->addTab(wrapInScrollArea(buildPitchTab()), "");
             paramSubTabs_->addTab(wrapInScrollArea(buildFxTab()), "");
@@ -766,21 +858,336 @@ namespace dawn::gui
         }
 
         // ========================================================================
-        // Tab 3: Shortcuts (Customizable Single Keys & Key Combinations)
+        // Tab 3: Audio Processing (Batch Import & Export by Preset)
+        // ========================================================================
+        QWidget *buildAudioProcessingTab()
+        {
+            auto *page = new QWidget();
+            page->setBackgroundRole(QPalette::Base);
+            page->setAutoFillBackground(false);
+            auto *layout = new QVBoxLayout(page);
+            layout->setContentsMargins(9, 9, 9, 9);
+            layout->setSpacing(8);
+
+            batchFilesBox_ = new QGroupBox(page);
+            batchFilesBox_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+            auto *filesVBox = new QVBoxLayout(batchFilesBox_);
+            filesVBox->setSpacing(6);
+
+            batchFileList_ = new QListWidget(batchFilesBox_);
+            batchFileList_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+            batchFileList_->setMinimumHeight(56);
+            batchFileList_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Ignored);
+            filesVBox->addWidget(batchFileList_, 1);
+
+            auto *fileBtnRow = new QHBoxLayout();
+            fileBtnRow->setSpacing(6);
+            batchImportBtn_ = new QPushButton(batchFilesBox_);
+            batchRemoveBtn_ = new QPushButton(batchFilesBox_);
+            batchClearBtn_ = new QPushButton(batchFilesBox_);
+            batchImportBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+            batchRemoveBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+            batchClearBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+            fileBtnRow->addWidget(batchImportBtn_);
+            fileBtnRow->addWidget(batchRemoveBtn_);
+            fileBtnRow->addStretch();
+            fileBtnRow->addWidget(batchClearBtn_);
+            filesVBox->addLayout(fileBtnRow);
+            layout->addWidget(batchFilesBox_, 1);
+
+            batchExportBox_ = new QGroupBox(page);
+            batchExportBox_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            auto *expGrid = new QGridLayout(batchExportBox_);
+            expGrid->setSpacing(6);
+
+            batchPresetLbl_ = new QLabel(batchExportBox_);
+            batchPresetCombo_ = new QComboBox(batchExportBox_);
+            batchPresetCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            batchPresetCombo_->setMinimumContentsLength(8);
+            batchPresetCombo_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+
+            batchFormatLbl_ = new QLabel(batchExportBox_);
+            batchFormatCombo_ = new QComboBox(batchExportBox_);
+            batchFormatCombo_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+            batchFormatCombo_->addItem("", QStringLiteral("source"));
+            batchFormatCombo_->addItem(QStringLiteral("WAV"), QStringLiteral("wav"));
+            batchFormatCombo_->addItem(QStringLiteral("MP3"), QStringLiteral("mp3"));
+            batchFormatCombo_->addItem(QStringLiteral("OGG"), QStringLiteral("ogg"));
+            batchFormatCombo_->addItem(QStringLiteral("FLAC"), QStringLiteral("flac"));
+            {
+                const int fmtIdx = batchFormatCombo_->findData(QString::fromStdString(prefs_.batchOutputFormat));
+                batchFormatCombo_->setCurrentIndex(fmtIdx >= 0 ? fmtIdx : 0);
+            }
+
+            auto *presetFmtRow = new QHBoxLayout();
+            presetFmtRow->setContentsMargins(0, 0, 0, 0);
+            presetFmtRow->setSpacing(6);
+            presetFmtRow->addWidget(batchPresetCombo_, 1);
+            presetFmtRow->addSpacing(6);
+            presetFmtRow->addWidget(batchFormatLbl_);
+            presetFmtRow->addWidget(batchFormatCombo_);
+
+            batchOutDirLbl_ = new QLabel(batchExportBox_);
+            batchOutDirEdit_ = new QLineEdit(batchExportBox_);
+            batchOutDirEdit_->setReadOnly(true);
+            batchOutDirEdit_->setText(QString::fromStdString(prefs_.batchOutputDir));
+            batchOutDirEdit_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            batchBrowseBtn_ = new QPushButton(batchExportBox_);
+            batchBrowseBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+
+            batchProgress_ = new QProgressBar(batchExportBox_);
+            batchProgress_->setRange(0, 100);
+            batchProgress_->setValue(0);
+            batchProgress_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+
+            batchStatusLbl_ = new QLabel(batchExportBox_);
+            batchStatusLbl_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+
+            batchExportBtn_ = new QPushButton(batchExportBox_);
+            batchExportBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+
+            expGrid->addWidget(batchPresetLbl_, 0, 0);
+            expGrid->addLayout(presetFmtRow, 0, 1, 1, 2);
+            expGrid->addWidget(batchOutDirLbl_, 1, 0);
+            expGrid->addWidget(batchOutDirEdit_, 1, 1);
+            expGrid->addWidget(batchBrowseBtn_, 1, 2);
+            expGrid->addWidget(batchProgress_, 2, 0, 1, 2);
+            expGrid->addWidget(batchExportBtn_, 2, 2);
+            expGrid->addWidget(batchStatusLbl_, 3, 0, 1, 3);
+            expGrid->setColumnStretch(1, 1);
+            layout->addWidget(batchExportBox_);
+
+            connect(batchFormatCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int)
+                    {
+                        prefs_.batchOutputFormat = batchFormatCombo_->currentData().toString().toStdString();
+                        dawn::ConfigStore::savePreferences(prefs_);
+                    });
+
+            connect(batchImportBtn_, &QPushButton::clicked, this, [this]
+                    { onBatchImportFiles(); });
+            connect(batchRemoveBtn_, &QPushButton::clicked, this, [this]
+                    {
+                        for (QListWidgetItem *item : batchFileList_->selectedItems())
+                            delete item;
+                    });
+            connect(batchClearBtn_, &QPushButton::clicked, this, [this]
+                    { batchFileList_->clear(); });
+            connect(batchBrowseBtn_, &QPushButton::clicked, this, [this]
+                    {
+                        const QString dir = QFileDialog::getExistingDirectory(
+                            this, u8(S().batchDlgDirTitle), batchOutDirEdit_->text());
+                        if (!dir.isEmpty())
+                        {
+                            batchOutDirEdit_->setText(dir);
+                            prefs_.batchOutputDir = dir.toStdString();
+                            dawn::ConfigStore::savePreferences(prefs_);
+                        }
+                    });
+            connect(batchExportBtn_, &QPushButton::clicked, this, [this]
+                    { onBatchExportClicked(); });
+
+            return page;
+        }
+
+        void onBatchImportFiles()
+        {
+            const QStringList files = QFileDialog::getOpenFileNames(
+                this,
+                u8(S().batchDlgOpenTitle),
+                QString(),
+                u8(S().batchFileFilter));
+            for (const QString &path : files)
+            {
+                bool exists = false;
+                for (int i = 0; i < batchFileList_->count(); ++i)
+                {
+                    if (batchFileList_->item(i)->data(Qt::UserRole).toString() == path)
+                    {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (exists)
+                    continue;
+                auto *item = new QListWidgetItem(QFileInfo(path).fileName(), batchFileList_);
+                item->setData(Qt::UserRole, path);
+                item->setToolTip(path);
+            }
+        }
+
+        void setBatchUiRunning(bool running)
+        {
+            batchRunning_ = running;
+            batchImportBtn_->setEnabled(!running);
+            batchRemoveBtn_->setEnabled(!running);
+            batchClearBtn_->setEnabled(!running);
+            batchPresetCombo_->setEnabled(!running);
+            batchFormatCombo_->setEnabled(!running);
+            batchBrowseBtn_->setEnabled(!running);
+            batchExportBtn_->setText(running ? u8(S().btnCancelExport) : u8(S().btnStartExport));
+        }
+
+        void stopBatchWorker()
+        {
+            batchCancel_.store(true, std::memory_order_release);
+            if (batchWorker_.joinable())
+                batchWorker_.join();
+        }
+
+        void onBatchExportClicked()
+        {
+            if (batchRunning_)
+            {
+                batchCancel_.store(true, std::memory_order_release);
+                batchExportBtn_->setEnabled(false);
+                return;
+            }
+
+            if (batchFileList_->count() == 0)
+            {
+                batchStatusLbl_->setText(u8(S().batchNoFiles));
+                return;
+            }
+
+            std::vector<std::string> inputPaths;
+            inputPaths.reserve(static_cast<size_t>(batchFileList_->count()));
+            for (int i = 0; i < batchFileList_->count(); ++i)
+            {
+                inputPaths.push_back(batchFileList_->item(i)->data(Qt::UserRole).toString().toStdString());
+            }
+
+            const std::string presetName = batchPresetCombo_->currentText().toStdString();
+            const dawn::AudioExportFormat reqFmt =
+                dawn::parseExportFormat(batchFormatCombo_->currentData().toString().toStdString());
+            const std::string outDirStr = batchOutDirEdit_->text().toStdString();
+            const float winMs = prefs_.stftWindowMs;
+
+            // Load target preset into a dedicated copy so live params are untouched
+            auto jobParams = std::make_shared<dawn::VoiceFXParams>();
+            if (!dawn::ConfigStore::loadPreset(presetName, *jobParams))
+            {
+                jobParams->resetDefaults();
+            }
+            jobParams->bypass.store(false, std::memory_order_relaxed);
+
+            stopBatchWorker();
+            batchCancel_.store(false, std::memory_order_release);
+            setBatchUiRunning(true);
+            batchProgress_->setRange(0, static_cast<int>(inputPaths.size()));
+            batchProgress_->setValue(0);
+
+            const bool zh = (lang_ == dawn::i18n::Lang::ZhCN);
+            const std::string safePreset = dawn::detail::sanitizePresetName(presetName);
+            const std::string suffix = safePreset.empty() ? "_processed" : ("_" + safePreset);
+
+            batchWorker_ = std::thread([this,
+                                        inputPaths = std::move(inputPaths),
+                                        outDirStr,
+                                        suffix,
+                                        winMs,
+                                        reqFmt,
+                                        jobParams,
+                                        zh]()
+            {
+                namespace fs = std::filesystem;
+                int okCount = 0;
+                int failCount = 0;
+                const int total = static_cast<int>(inputPaths.size());
+
+                for (int i = 0; i < total; ++i)
+                {
+                    if (batchCancel_.load(std::memory_order_acquire))
+                        break;
+
+                    auto fromUtf8Path = [](const std::string &s) -> fs::path
+                    {
+                        return fs::path(std::u8string_view(reinterpret_cast<const char8_t *>(s.data()), s.size()));
+                    };
+                    auto toUtf8Str = [](const fs::path &p) -> std::string
+                    {
+                        const std::u8string u8s = p.u8string();
+                        return std::string(reinterpret_cast<const char *>(u8s.data()), u8s.size());
+                    };
+
+                    const fs::path inP = fromUtf8Path(inputPaths[static_cast<size_t>(i)]);
+                    const std::string baseName = toUtf8Str(inP.stem());
+                    const fs::path targetDir = outDirStr.empty() ? inP.parent_path() : fromUtf8Path(outDirStr);
+                    std::error_code ec;
+                    fs::create_directories(targetDir, ec);
+                    const dawn::AudioExportFormat resolvedFmt =
+                        dawn::resolveExportFormat(reqFmt, inputPaths[static_cast<size_t>(i)]);
+                    const std::string ext = dawn::exportFormatExtension(resolvedFmt);
+                    const fs::path outP = targetDir / fromUtf8Path(baseName + suffix + ext);
+
+                    const QString curName = QString::fromStdString(toUtf8Str(inP.filename()));
+                    QMetaObject::invokeMethod(this, [this, i, total, curName, zh]()
+                    {
+                        batchStatusLbl_->setText(
+                            zh ? QString("正在处理 (%1/%2)：%3").arg(i + 1).arg(total).arg(curName)
+                               : QString("Processing (%1/%2): %3").arg(i + 1).arg(total).arg(curName));
+                    }, Qt::QueuedConnection);
+
+                    const auto res = dawn::processWavOffline(
+                        inputPaths[static_cast<size_t>(i)],
+                        toUtf8Str(outP),
+                        *jobParams,
+                        256,
+                        winMs,
+                        &batchCancel_,
+                        resolvedFmt);
+
+                    if (res.ok)
+                        ++okCount;
+                    else if (!batchCancel_.load(std::memory_order_acquire))
+                        ++failCount;
+
+                    const int done = i + 1;
+                    QMetaObject::invokeMethod(this, [this, done]()
+                    {
+                        batchProgress_->setValue(done);
+                    }, Qt::QueuedConnection);
+                }
+
+                const bool wasCancelled = batchCancel_.load(std::memory_order_acquire);
+                QMetaObject::invokeMethod(this, [this, okCount, failCount, wasCancelled, zh]()
+                {
+                    batchExportBtn_->setEnabled(true);
+                    setBatchUiRunning(false);
+                    if (wasCancelled)
+                    {
+                        batchStatusLbl_->setText(u8(S().batchCancelled));
+                    }
+                    else if (failCount == 0)
+                    {
+                        batchStatusLbl_->setText(
+                            zh ? QString("批量导出完成：成功 %1 个文件。").arg(okCount)
+                               : QString("Batch export complete: %1 file(s) exported.").arg(okCount));
+                    }
+                    else
+                    {
+                        batchStatusLbl_->setText(
+                            zh ? QString("批量导出结束：成功 %1 个，失败 %2 个。").arg(okCount).arg(failCount)
+                               : QString("Batch export finished: %1 succeeded, %2 failed.").arg(okCount).arg(failCount));
+                    }
+                }, Qt::QueuedConnection);
+            });
+        }
+
+        // ========================================================================
+        // Tab 4: Shortcuts (Customizable Single Keys & Key Combinations)
         // ========================================================================
         QWidget *buildShortcutsTab()
         {
             auto *page = new QWidget();
             auto *layout = new QVBoxLayout(page);
-            layout->setContentsMargins(4, 4, 4, 4);
+            layout->setContentsMargins(9, 9, 9, 9);
             layout->setSpacing(8);
 
-            shortcutsHintLbl_ = new QLabel(page);
-            shortcutsHintLbl_->setWordWrap(true);
-            layout->addWidget(shortcutsHintLbl_);
-
             shortcutsBox_ = new QGroupBox(page);
-            auto *form = new QFormLayout(shortcutsBox_);
+            auto *shortcutsVBox = new QVBoxLayout(shortcutsBox_);
+            shortcutsVBox->setSpacing(8);
+            auto *form = new QFormLayout();
+            shortcutsVBox->addLayout(form);
 
             auto addRow = [&](std::string &prefField, std::function<void()> action)
             {
@@ -830,7 +1237,10 @@ namespace dawn::gui
                     statusLbl_->setText(u8(S().msgHotkeyConflict) + seq.toString(QKeySequence::NativeText));
                 } });
                 connect(b.clearBtn, &QPushButton::clicked, this, [this, idx]
-                        { shortcutBindings_[idx].edit->clear(); });
+                        {
+                            shortcutBindings_[idx].edit->clear();
+                            shortcutBindings_[idx].edit->setPlaceholder(u8(S().hkPlaceholder));
+                        });
             };
 
             addRow(prefs_.hkToggleLive, [this]
@@ -841,18 +1251,18 @@ namespace dawn::gui
                    { cyclePreset(+1); });
             addRow(prefs_.hkPrevPreset, [this]
                    { cyclePreset(-1); });
-            addRow(prefs_.hkAutoCalib, [this]
-                   { onAutoCalibratePitch(); });
             addRow(prefs_.hkRefreshDevices, [this]
                    { refreshDevices(); });
 
-            layout->addWidget(shortcutsBox_);
-
             auto *bottomRow = new QHBoxLayout();
-            resetShortcutsBtn_ = new QPushButton(page);
-            bottomRow->addStretch();
+            shortcutsHintLbl_ = new QLabel(shortcutsBox_);
+            shortcutsHintLbl_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+            resetShortcutsBtn_ = new QPushButton(shortcutsBox_);
+            bottomRow->addWidget(shortcutsHintLbl_, 1);
             bottomRow->addWidget(resetShortcutsBtn_);
-            layout->addLayout(bottomRow);
+            shortcutsVBox->addLayout(bottomRow);
+
+            layout->addWidget(shortcutsBox_);
             layout->addStretch();
 
             connect(resetShortcutsBtn_, &QPushButton::clicked, this, [this]
@@ -864,6 +1274,7 @@ namespace dawn::gui
                 b.edit->blockSignals(true);
                 b.edit->setKeySequence(seq);
                 b.edit->blockSignals(false);
+                b.edit->refreshDisplay();
                 globalHotkeys_.updateBinding(b.hotkeyHandle, seq);
             }
             updateShortcutTooltips(); });
@@ -880,7 +1291,7 @@ namespace dawn::gui
         {
             if (portableKey.empty())
                 return label;
-            const QString nativeKey = QKeySequence(QString::fromStdString(portableKey)).toString(QKeySequence::NativeText);
+            const QString nativeKey = formatSpacedShortcut(QKeySequence(QString::fromStdString(portableKey)));
             return nativeKey.isEmpty() ? label : (label + "\t" + nativeKey);
         }
 
@@ -906,11 +1317,10 @@ namespace dawn::gui
         {
             auto fmt = [](const std::string &s)
             {
-                return s.empty() ? QString() : QKeySequence(QString::fromStdString(s)).toString(QKeySequence::NativeText);
+                return s.empty() ? QString() : formatSpacedShortcut(QKeySequence(QString::fromStdString(s)));
             };
             startBtn_->setToolTip(fmt(prefs_.hkToggleLive));
             bypassBtn_->setToolTip(fmt(prefs_.hkToggleBypass));
-            autoCalibBtn_->setToolTip(fmt(prefs_.hkAutoCalib));
             refreshBtn_->setToolTip(fmt(prefs_.hkRefreshDevices));
             updateTrayShortcutLabels();
         }
@@ -931,24 +1341,6 @@ namespace dawn::gui
             }
             const int next = (cur + delta + static_cast<int>(list.size())) % static_cast<int>(list.size());
             selectPreset(list[static_cast<size_t>(next)]);
-        }
-
-        void onAutoCalibratePitch()
-        {
-            const float avg = tel_.avgVoicePitchHz.load(std::memory_order_relaxed);
-            if (avg > 65.0f)
-            {
-                const float sug = std::round(dawn::PitchMonitor::suggestedOffsetSemitones(avg) * 2.0f) * 0.5f;
-                params_.inputPitchOffsetSt.store(sug, std::memory_order_relaxed);
-                syncUiFromParams();
-                statusLbl_->setText(QString("Input Pitch Offset = %1 st (F0 %2 Hz)")
-                                        .arg(sug, 0, 'f', 1)
-                                        .arg(avg, 0, 'f', 1));
-            }
-            else
-            {
-                statusLbl_->setText(u8(S().statusSpeakFirst));
-            }
         }
 
         void selectPreset(const std::string &name)
@@ -975,11 +1367,18 @@ namespace dawn::gui
 
         void onSavePresetAs()
         {
-            bool ok = false;
-            const QString name = QInputDialog::getText(
-                this, u8(S().dlgSaveAsTitle), u8(S().dlgSaveAsPrompt),
-                QLineEdit::Normal, "", &ok);
-            if (!ok || name.trimmed().isEmpty())
+            QInputDialog dlg(this);
+            dlg.setWindowTitle(u8(S().dlgSaveAsTitle));
+            dlg.setLabelText(u8(S().dlgSaveAsPrompt));
+            dlg.setTextEchoMode(QLineEdit::Normal);
+            dlg.setOkButtonText(u8(S().btnOk));
+            dlg.setCancelButtonText(u8(S().btnCancel));
+            dlg.setWindowFlags(dlg.windowFlags() & ~Qt::WindowContextHelpButtonHint);
+            applyNativeWindowDarkTitleBar(&dlg, currentIsDark_);
+            if (dlg.exec() != QDialog::Accepted)
+                return;
+            const QString name = dlg.textValue();
+            if (name.trimmed().isEmpty())
                 return;
 
             const std::string stdName = name.trimmed().toStdString();
@@ -997,10 +1396,21 @@ namespace dawn::gui
             const std::string name = prefs_.lastPreset;
             if (name == dawn::kDefaultPresetName)
             {
-                QMessageBox::information(this, u8(S().dlgDeleteTitle), u8(S().msgCannotDeleteDefault));
+                QMessageBox box(QMessageBox::Information, u8(S().dlgDeleteTitle),
+                                u8(S().msgCannotDeleteDefault), QMessageBox::NoButton, this);
+                box.addButton(u8(S().btnOk), QMessageBox::AcceptRole);
+                applyNativeWindowDarkTitleBar(&box, currentIsDark_);
+                box.exec();
                 return;
             }
-            if (QMessageBox::question(this, u8(S().dlgDeleteTitle), u8(S().dlgDeleteConfirm)) != QMessageBox::Yes)
+            QMessageBox confirmBox(QMessageBox::Question, u8(S().dlgDeleteTitle),
+                                   u8(S().dlgDeleteConfirm), QMessageBox::NoButton, this);
+            QPushButton *yesBtn = confirmBox.addButton(u8(S().btnYes), QMessageBox::YesRole);
+            QPushButton *noBtn = confirmBox.addButton(u8(S().btnNo), QMessageBox::NoRole);
+            confirmBox.setDefaultButton(noBtn);
+            applyNativeWindowDarkTitleBar(&confirmBox, currentIsDark_);
+            confirmBox.exec();
+            if (confirmBox.clickedButton() != yesBtn)
             {
                 return;
             }
@@ -1079,6 +1489,24 @@ namespace dawn::gui
                 presetCombo_->setCurrentIndex(selIdx);
             presetCombo_->blockSignals(false);
 
+            if (batchPresetCombo_)
+            {
+                const QString prevBatch = batchPresetCombo_->currentText();
+                batchPresetCombo_->blockSignals(true);
+                batchPresetCombo_->clear();
+                int batchSel = selIdx;
+                for (size_t i = 0; i < list.size(); ++i)
+                {
+                    const QString qn = QString::fromStdString(list[i]);
+                    batchPresetCombo_->addItem(qn);
+                    if (!prevBatch.isEmpty() && qn == prevBatch)
+                        batchSel = static_cast<int>(i);
+                }
+                if (batchPresetCombo_->count() > 0)
+                    batchPresetCombo_->setCurrentIndex(batchSel);
+                batchPresetCombo_->blockSignals(false);
+            }
+
             const bool isDef = (prefs_.lastPreset == dawn::kDefaultPresetName);
             delPresetBtn_->setEnabled(!isDef);
             rebuildPresetsMenu(list);
@@ -1146,7 +1574,18 @@ namespace dawn::gui
                 h->addWidget(trailingWidget);
             }
             form->addRow(lbl, row);
+            sliderRowWidgets_[lbl] = row;
             return lbl;
+        }
+
+        void setParamToolTip(QLabel *lbl, const QString &tip)
+        {
+            if (!lbl)
+                return;
+            lbl->setToolTip(tip);
+            auto it = sliderRowWidgets_.find(lbl);
+            if (it != sliderRowWidgets_.end() && it->second)
+                it->second->setToolTip(tip);
         }
 
         QCheckBox *addCheckRow(QFormLayout *form, std::atomic<bool> &atom)
@@ -1188,10 +1627,7 @@ namespace dawn::gui
             auto *w = new QWidget();
             auto *form = new QFormLayout(w);
             lblInGain_ = addSliderRow(form, params_.inputGainDb, -24.0f, 24.0f, 0.5f, " dB");
-            autoCalibBtn_ = new QPushButton(w);
-            connect(autoCalibBtn_, &QPushButton::clicked, this, [this]
-                    { onAutoCalibratePitch(); });
-            lblInPitch_ = addSliderRow(form, params_.inputPitchOffsetSt, -12.0f, 12.0f, 0.5f, " st", autoCalibBtn_);
+            lblInPitch_ = addSliderRow(form, params_.inputPitchOffsetSt, -12.0f, 12.0f, 0.5f, " st");
             lblInFormant_ = addSliderRow(form, params_.inputFormantOffsetSt, -6.0f, 6.0f, 0.5f, " st");
             chkPitch1_ = addCheckRow(form, params_.pitch1Enabled);
             lblPitch1_ = addSliderRow(form, params_.pitch1Semitones, -12.0f, 12.0f, 0.5f, " st");
@@ -1256,10 +1692,28 @@ namespace dawn::gui
 
             mainTabs_->setTabText(0, u8(s.tabGeneral));
             mainTabs_->setTabText(1, u8(s.tabPresetConfig));
-            mainTabs_->setTabText(2, u8(s.tabShortcuts));
+            mainTabs_->setTabText(2, u8(s.tabAudioProc));
+            mainTabs_->setTabText(3, u8(s.tabShortcuts));
+
+            batchFilesBox_->setTitle(u8(s.groupBatchFiles));
+            batchImportBtn_->setText(u8(s.btnImportAudio));
+            batchRemoveBtn_->setText(u8(s.btnRemoveSelected));
+            batchClearBtn_->setText(u8(s.btnClearList));
+            batchExportBox_->setTitle(u8(s.groupBatchExport));
+            batchPresetLbl_->setText(u8(s.labelBatchPreset));
+            batchFormatLbl_->setText(u8(s.labelBatchFormat));
+            if (batchFormatCombo_ && batchFormatCombo_->count() > 0)
+                batchFormatCombo_->setItemText(0, u8(s.batchFmtSource));
+            batchOutDirLbl_->setText(u8(s.labelBatchOutDir));
+            batchOutDirEdit_->setPlaceholderText(u8(s.batchOutDirPlaceholder));
+            batchBrowseBtn_->setText(u8(s.btnBrowseDir));
+            batchExportBtn_->setText(batchRunning_ ? u8(s.btnCancelExport) : u8(s.btnStartExport));
+            if (!batchRunning_)
+                batchStatusLbl_->setText(u8(s.batchStatusIdle));
 
             presetBox_->setTitle(u8(s.groupPresets));
             presetLbl_->setText(u8(s.labelPreset));
+            presetHintLbl_->setText(u8(s.presetTooltipHint));
             savePresetBtn_->setText(u8(s.btnSave));
             saveAsPresetBtn_->setText(u8(s.btnSaveAs));
             delPresetBtn_->setText(u8(s.btnDelete));
@@ -1270,7 +1724,8 @@ namespace dawn::gui
             inDevLbl_->setText(u8(s.labelInputMic));
             refreshBtn_->setText(u8(s.btnRefresh));
             addOutBtn_->setText(u8(s.btnAddOutput));
-            lowLatCheck_->setText(u8(s.checkLowLatency));
+            stftWinLbl_->setText(u8(s.labelStftWindow));
+            stftWinHintLbl_->setText(u8(s.stftWindowHint));
             startBtn_->setText(host_.isRunning() ? u8(s.btnStopLive) : u8(s.btnStartLive));
             updateBypassVisualState();
             if (inCombo_->count() > 0 && inCombo_->itemData(0).toInt() == -1)
@@ -1289,57 +1744,89 @@ namespace dawn::gui
             denMeterLbl_->setText(u8(s.meterPostDenoise));
             vadMeterLbl_->setText(u8(s.meterVad));
             outMeterLbl_->setText(u8(s.meterOutputLR));
-            autoCalibBtn_->setText(u8(s.btnAutoCalib));
 
             paramSubTabs_->setTabText(0, u8(s.tabDenoise));
             paramSubTabs_->setTabText(1, u8(s.tabPitch));
             paramSubTabs_->setTabText(2, u8(s.tabFx));
 
             chkHpf_->setText(u8(s.chkHpf));
+            chkHpf_->setToolTip(u8(s.tipHpf));
             lblHpfCutoff_->setText(u8(s.lblHpfCutoff));
+            setParamToolTip(lblHpfCutoff_, u8(s.tipHpfCutoff));
             chkRnnoise_->setText(u8(s.chkRnnoise));
+            chkRnnoise_->setToolTip(u8(s.tipRnnoise));
             lblRnnoiseMix_->setText(u8(s.lblRnnoiseMix));
+            setParamToolTip(lblRnnoiseMix_, u8(s.tipRnnoiseMix));
             chkVad_->setText(u8(s.chkVad));
+            chkVad_->setToolTip(u8(s.tipVad));
             lblVadThresh_->setText(u8(s.lblVadThresh));
+            setParamToolTip(lblVadThresh_, u8(s.tipVadThresh));
             lblVadGrace_->setText(u8(s.lblVadGrace));
+            setParamToolTip(lblVadGrace_, u8(s.tipVadGrace));
             lblVadLook_->setText(u8(s.lblVadLookahead));
+            setParamToolTip(lblVadLook_, u8(s.tipVadLookahead));
             chkGate_->setText(u8(s.chkGate));
+            chkGate_->setToolTip(u8(s.tipGate));
             lblGateThresh_->setText(u8(s.lblGateThresh));
+            setParamToolTip(lblGateThresh_, u8(s.tipGateThresh));
 
             lblInGain_->setText(u8(s.lblInputGain));
+            setParamToolTip(lblInGain_, u8(s.tipInputGain));
             lblInPitch_->setText(u8(s.lblInputPitch));
+            setParamToolTip(lblInPitch_, u8(s.tipInputPitch));
             lblInFormant_->setText(u8(s.lblInputFormant));
+            setParamToolTip(lblInFormant_, u8(s.tipInputFormant));
             chkPitch1_->setText(u8(s.chkPitch1));
+            chkPitch1_->setToolTip(u8(s.tipPitch1));
             lblPitch1_->setText(u8(s.lblPitch1Shift));
+            setParamToolTip(lblPitch1_, u8(s.tipPitch1Shift));
             chkPitch2_->setText(u8(s.chkPitch2));
+            chkPitch2_->setToolTip(u8(s.tipPitch2));
             lblPitch2_->setText(u8(s.lblPitch2Shift));
+            setParamToolTip(lblPitch2_, u8(s.tipPitch2Shift));
             lblFormant2_->setText(u8(s.lblPitch2Formant));
+            setParamToolTip(lblFormant2_, u8(s.tipPitch2Formant));
             lblMasterGain_->setText(u8(s.lblMasterGain));
+            setParamToolTip(lblMasterGain_, u8(s.tipMasterGain));
 
             chkOtt_->setText(u8(s.chkOtt));
+            chkOtt_->setToolTip(u8(s.tipOtt));
             lblOttDepth_->setText(u8(s.lblOttDepth));
+            setParamToolTip(lblOttDepth_, u8(s.tipOttDepth));
             lblOttOut_->setText(u8(s.lblOttOutGain));
+            setParamToolTip(lblOttOut_, u8(s.tipOttOutGain));
             chkCrush_->setText(u8(s.chkBitcrush));
+            chkCrush_->setToolTip(u8(s.tipBitcrush));
             lblCrushSr_->setText(u8(s.lblBitcrushSr));
+            setParamToolTip(lblCrushSr_, u8(s.tipBitcrushSr));
             chkReverb_->setText(u8(s.chkReverb));
+            chkReverb_->setToolTip(u8(s.tipReverb));
             lblRevMix_->setText(u8(s.lblReverbMix));
+            setParamToolTip(lblRevMix_, u8(s.tipReverbMix));
             lblRevDecay_->setText(u8(s.lblReverbDecay));
+            setParamToolTip(lblRevDecay_, u8(s.tipReverbDecay));
             chkDelay_->setText(u8(s.chkDelay));
+            chkDelay_->setToolTip(u8(s.tipDelay));
             lblDelayMs_->setText(u8(s.lblDelayTime));
+            setParamToolTip(lblDelayMs_, u8(s.tipDelayTime));
             lblDelayMix_->setText(u8(s.lblDelayMix));
+            setParamToolTip(lblDelayMix_, u8(s.tipDelayMix));
             chkHaas_->setText(u8(s.chkHaas));
+            chkHaas_->setToolTip(u8(s.tipHaas));
             lblHaasMs_->setText(u8(s.lblHaasDelay));
+            setParamToolTip(lblHaasMs_, u8(s.tipHaasDelay));
 
             // Shortcuts tab labels
             shortcutsBox_->setTitle(u8(s.groupShortcuts));
             shortcutsHintLbl_->setText(u8(s.shortcutsHint));
             resetShortcutsBtn_->setText(u8(s.btnResetShortcuts));
-            const char *hkLabels[6] = {
+            const char *hkLabels[5] = {
                 s.hkToggleLive, s.hkToggleBypass, s.hkNextPreset, s.hkPrevPreset,
-                s.hkAutoCalib, s.hkRefreshDevices};
-            for (size_t i = 0; i < shortcutBindings_.size() && i < 6; ++i)
+                s.hkRefreshDevices};
+            for (size_t i = 0; i < shortcutBindings_.size() && i < 5; ++i)
             {
                 shortcutBindings_[i].label->setText(u8(hkLabels[i]));
+                shortcutBindings_[i].edit->setPlaceholder(u8(s.hkPlaceholder));
                 shortcutBindings_[i].clearBtn->setText(u8(s.btnClear));
             }
 
@@ -1351,8 +1838,16 @@ namespace dawn::gui
 
         void unifyActionButtonWidths()
         {
-            QPushButton *btns[6] = {
-                startBtn_, bypassBtn_, savePresetBtn_, saveAsPresetBtn_, delPresetBtn_, resetBtn_};
+            std::vector<QPushButton *> btns = {
+                startBtn_, bypassBtn_, refreshBtn_, addOutBtn_,
+                savePresetBtn_, saveAsPresetBtn_, delPresetBtn_, resetBtn_,
+                batchImportBtn_, batchRemoveBtn_, batchClearBtn_, batchBrowseBtn_, batchExportBtn_,
+                resetShortcutsBtn_};
+            for (const auto &r : extraOutRows_)
+                btns.push_back(r.removeBtn);
+            for (const auto &sb : shortcutBindings_)
+                btns.push_back(sb.clearBtn);
+
             int maxW = 76;
             for (QPushButton *b : btns)
             {
@@ -1362,45 +1857,19 @@ namespace dawn::gui
                 b->setMaximumWidth(QWIDGETSIZE_MAX);
                 maxW = std::max(maxW, b->sizeHint().width());
             }
-            // Round up to a multiple of 4 logical px for crisp DPI alignment
             maxW = (maxW + 3) & ~3;
             for (QPushButton *b : btns)
             {
                 if (b)
                     b->setFixedWidth(maxW);
             }
-            unifyRoutingControlWidths();
+            if (addOutBtn_)
+                addOutBtn_->setEnabled(1 + extraOutRows_.size() < kMaxOutputDevices);
+            unifyRoutingLabelWidths();
         }
 
-        void unifyRoutingControlWidths()
+        void unifyRoutingLabelWidths()
         {
-            int btnW = 72;
-            if (refreshBtn_)
-            {
-                refreshBtn_->setMinimumWidth(0);
-                refreshBtn_->setMaximumWidth(QWIDGETSIZE_MAX);
-                btnW = std::max(btnW, refreshBtn_->sizeHint().width());
-            }
-            if (addOutBtn_)
-            {
-                addOutBtn_->setMinimumWidth(0);
-                addOutBtn_->setMaximumWidth(QWIDGETSIZE_MAX);
-                btnW = std::max(btnW, addOutBtn_->sizeHint().width());
-            }
-            for (const auto &r : extraOutRows_)
-            {
-                r.removeBtn->setMinimumWidth(0);
-                r.removeBtn->setMaximumWidth(QWIDGETSIZE_MAX);
-                btnW = std::max(btnW, r.removeBtn->sizeHint().width());
-            }
-            btnW = (btnW + 3) & ~3;
-            if (refreshBtn_)
-                refreshBtn_->setFixedWidth(btnW);
-            if (addOutBtn_)
-                addOutBtn_->setFixedWidth(btnW);
-            for (const auto &r : extraOutRows_)
-                r.removeBtn->setFixedWidth(btnW);
-
             int lblW = 0;
             if (inDevLbl_)
             {
@@ -1411,6 +1880,11 @@ namespace dawn::gui
             {
                 outDevLbl_->setMinimumWidth(0);
                 lblW = std::max(lblW, outDevLbl_->sizeHint().width());
+            }
+            if (stftWinLbl_)
+            {
+                stftWinLbl_->setMinimumWidth(0);
+                lblW = std::max(lblW, stftWinLbl_->sizeHint().width());
             }
             for (const auto &r : extraOutRows_)
             {
@@ -1423,6 +1897,8 @@ namespace dawn::gui
                     inDevLbl_->setMinimumWidth(lblW);
                 if (outDevLbl_)
                     outDevLbl_->setMinimumWidth(lblW);
+                if (stftWinLbl_)
+                    stftWinLbl_->setMinimumWidth(lblW);
                 for (const auto &r : extraOutRows_)
                     r.label->setMinimumWidth(lblW);
             }
@@ -1444,7 +1920,7 @@ namespace dawn::gui
                     extraOutRows_[i].removeBtn->setText(u8(s.btnRemoveOutput));
                 }
             }
-            unifyRoutingControlWidths();
+            unifyActionButtonWidths();
         }
 
         void populatePlaybackCombo(QComboBox *combo, int selectedDevIdx)
@@ -1514,6 +1990,8 @@ namespace dawn::gui
 
         void onAddExtraOutput()
         {
+            if (1 + extraOutRows_.size() >= kMaxOutputDevices)
+                return;
             // Pick the first playback device not already selected, falling back to System Default (-1)
             const auto used = collectAllPlaybackIndices();
             int nextIdx = -1;
@@ -1634,6 +2112,8 @@ namespace dawn::gui
             if (host_.isRunning())
             {
                 host_.stop();
+                stftWinSlider_->setEnabled(true);
+                stftWinSpin_->setEnabled(true);
                 startBtn_->setText(u8(S().btnStartLive));
                 statusLbl_->setText(u8(S().statusStopped));
                 updateTrayState();
@@ -1642,13 +2122,17 @@ namespace dawn::gui
             const int inDev = inCombo_->currentData().toInt();
             const auto outDevs = collectAllPlaybackIndices();
             std::string err;
-            if (host_.start(inDev, outDevs, 48000, 256, prefs_.lowLatency, params_, tel_, err))
+            if (host_.start(inDev, outDevs, 48000, 256, prefs_.stftWindowMs, params_, tel_, err))
             {
+                stftWinSlider_->setEnabled(false);
+                stftWinSpin_->setEnabled(false);
                 startBtn_->setText(u8(S().btnStopLive));
                 updateBypassVisualState();
             }
             else
             {
+                stftWinSlider_->setEnabled(true);
+                stftWinSpin_->setEnabled(true);
                 statusLbl_->setText(QString("Error: %1").arg(QString::fromStdString(err)));
                 updateTrayState();
             }
@@ -1738,6 +2222,7 @@ namespace dawn::gui
         QTabWidget *mainTabs_ = nullptr;
 
         // General tab
+        static constexpr size_t kMaxOutputDevices = 15;
         struct ExtraOutputRow
         {
             QWidget *row = nullptr;
@@ -1756,7 +2241,10 @@ namespace dawn::gui
         QVBoxLayout *extraOutLayout_ = nullptr;
         std::vector<ExtraOutputRow> extraOutRows_;
         std::vector<dawn::AudioDeviceInfo> lastPlaybackDevs_;
-        QCheckBox *lowLatCheck_ = nullptr;
+        QLabel *stftWinLbl_ = nullptr;
+        QSlider *stftWinSlider_ = nullptr;
+        QSpinBox *stftWinSpin_ = nullptr;
+        QLabel *stftWinHintLbl_ = nullptr;
         QPushButton *startBtn_ = nullptr;
         QPushButton *bypassBtn_ = nullptr;
         QLabel *activePresetBadge_ = nullptr;
@@ -1776,11 +2264,11 @@ namespace dawn::gui
         QLabel *vadValLbl_ = nullptr;
         QLabel *outValLbl_ = nullptr;
         QLabel *pitchLbl_ = nullptr;
-        QPushButton *autoCalibBtn_ = nullptr;
 
         // Preset Config tab
         QGroupBox *presetBox_ = nullptr;
         QLabel *presetLbl_ = nullptr;
+        QLabel *presetHintLbl_ = nullptr;
         QComboBox *presetCombo_ = nullptr;
         QPushButton *savePresetBtn_ = nullptr;
         QPushButton *saveAsPresetBtn_ = nullptr;
@@ -1788,12 +2276,34 @@ namespace dawn::gui
         QPushButton *resetBtn_ = nullptr;
 
         QTabWidget *paramSubTabs_ = nullptr;
+        std::unordered_map<QLabel *, QWidget *> sliderRowWidgets_;
         QCheckBox *chkHpf_ = nullptr, *chkRnnoise_ = nullptr, *chkVad_ = nullptr, *chkGate_ = nullptr;
         QCheckBox *chkPitch1_ = nullptr, *chkPitch2_ = nullptr;
         QCheckBox *chkOtt_ = nullptr, *chkCrush_ = nullptr, *chkReverb_ = nullptr, *chkDelay_ = nullptr, *chkHaas_ = nullptr;
         QLabel *lblHpfCutoff_ = nullptr, *lblRnnoiseMix_ = nullptr, *lblVadThresh_ = nullptr, *lblVadGrace_ = nullptr, *lblVadLook_ = nullptr, *lblGateThresh_ = nullptr;
         QLabel *lblInGain_ = nullptr, *lblInPitch_ = nullptr, *lblInFormant_ = nullptr, *lblPitch1_ = nullptr, *lblPitch2_ = nullptr, *lblFormant2_ = nullptr, *lblMasterGain_ = nullptr;
         QLabel *lblOttDepth_ = nullptr, *lblOttOut_ = nullptr, *lblCrushSr_ = nullptr, *lblRevMix_ = nullptr, *lblRevDecay_ = nullptr, *lblDelayMs_ = nullptr, *lblDelayMix_ = nullptr, *lblHaasMs_ = nullptr;
+
+        // Audio Processing (batch) tab
+        QGroupBox *batchFilesBox_ = nullptr;
+        QListWidget *batchFileList_ = nullptr;
+        QPushButton *batchImportBtn_ = nullptr;
+        QPushButton *batchRemoveBtn_ = nullptr;
+        QPushButton *batchClearBtn_ = nullptr;
+        QGroupBox *batchExportBox_ = nullptr;
+        QLabel *batchPresetLbl_ = nullptr;
+        QComboBox *batchPresetCombo_ = nullptr;
+        QLabel *batchFormatLbl_ = nullptr;
+        QComboBox *batchFormatCombo_ = nullptr;
+        QLabel *batchOutDirLbl_ = nullptr;
+        QLineEdit *batchOutDirEdit_ = nullptr;
+        QPushButton *batchBrowseBtn_ = nullptr;
+        QProgressBar *batchProgress_ = nullptr;
+        QLabel *batchStatusLbl_ = nullptr;
+        QPushButton *batchExportBtn_ = nullptr;
+        std::thread batchWorker_;
+        std::atomic<bool> batchCancel_{false};
+        bool batchRunning_ = false;
 
         // Shortcuts tab
         QGroupBox *shortcutsBox_ = nullptr;
@@ -1802,6 +2312,7 @@ namespace dawn::gui
         std::vector<ShortcutBinding> shortcutBindings_;
 
         QLabel *statusLbl_ = nullptr;
+        QTimer *resizeSaveTimer_ = nullptr;
         std::function<void()> beforeRestart_;
         std::vector<std::function<void()>> syncCallbacks_;
     };

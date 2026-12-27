@@ -692,7 +692,7 @@ namespace dawn
     class DawnVoiceEngine
     {
     public:
-        void prepare(double sampleRate, int maxBlockSize, bool lowLatency = true)
+        void prepare(double sampleRate, int maxBlockSize, float stftWindowMs = 50.0f)
         {
             fs_ = sampleRate;
             maxBlockSize_ = std::max(64, maxBlockSize);
@@ -706,18 +706,11 @@ namespace dawn
             delay_.prepare(fs_);
             haas_.prepare(fs_);
 
-            if (lowLatency)
-            {
-                const int block = static_cast<int>(std::round(fs_ * 0.050));     // 50 ms window
-                const int interval = static_cast<int>(std::round(fs_ * 0.0125)); // 12.5 ms hop
-                pitch1_.configure(1, block, interval, true);
-                pitch2_.configure(1, block, interval, true);
-            }
-            else
-            {
-                pitch1_.presetCheaper(1, static_cast<float>(fs_), true);
-                pitch2_.presetCheaper(1, static_cast<float>(fs_), true);
-            }
+            const float clampedMs = std::clamp(stftWindowMs, 25.0f, 120.0f);
+            const int block = std::max(512, static_cast<int>(std::round(fs_ * (clampedMs * 0.001))));
+            const int interval = std::max(128, block / 4);
+            pitch1_.configure(1, block, interval, true);
+            pitch2_.configure(1, block, interval, true);
 
             pitch1Latency_ = pitch1_.inputLatency() + pitch1_.outputLatency();
             pitch2Latency_ = pitch2_.inputLatency() + pitch2_.outputLatency();

@@ -20,6 +20,25 @@
 namespace dawn::gui
 {
 
+    // Format shortcut text with clean spaces around '+' (e.g. "Alt + ,", "Ctrl + Shift + B").
+    inline QString formatSpacedShortcut(const QKeySequence &seq)
+    {
+        if (seq.isEmpty())
+            return QString();
+        QString s = seq.toString(QKeySequence::NativeText);
+        if (s.isEmpty() || s == QStringLiteral("+"))
+            return s;
+        const bool endsWithPlusKey = s.endsWith(QStringLiteral("++"));
+        if (endsWithPlusKey)
+        {
+            s.chop(2);
+            s.replace(QStringLiteral("+"), QStringLiteral(" + "));
+            return s + QStringLiteral(" + +");
+        }
+        s.replace(QStringLiteral("+"), QStringLiteral(" + "));
+        return s;
+    }
+
     // Shortcut capture box: bare Esc clears the binding; Backspace and Delete remain bindable.
     class HotkeyEdit final : public QKeySequenceEdit
     {
@@ -32,8 +51,12 @@ namespace dawn::gui
             {
                 le->installEventFilter(this);
             }
+            applyFormattedText();
+            connect(this, &QKeySequenceEdit::keySequenceChanged, this, [this](const QKeySequence &)
+                    { applyFormattedText(); });
             connect(this, &QKeySequenceEdit::editingFinished, this, [this]
                     {
+            applyFormattedText();
             if (auto* le = findChild<QLineEdit*>()) le->clearFocus();
             clearFocus(); });
         }
@@ -41,7 +64,38 @@ namespace dawn::gui
         std::function<void()> onFocusIn;
         std::function<void()> onFocusOut;
 
+        void setPlaceholder(const QString &text)
+        {
+            placeholder_ = text;
+            applyPlaceholder();
+        }
+
+        void refreshDisplay()
+        {
+            applyFormattedText();
+            applyPlaceholder();
+        }
+
     protected:
+        void applyFormattedText()
+        {
+            if (auto *le = findChild<QLineEdit *>())
+            {
+                const QString formatted = formatSpacedShortcut(keySequence());
+                if (le->text() != formatted)
+                    le->setText(formatted);
+            }
+        }
+
+        void applyPlaceholder()
+        {
+            if (auto *le = findChild<QLineEdit *>())
+            {
+                if (!placeholder_.isEmpty())
+                    le->setPlaceholderText(placeholder_);
+            }
+        }
+
         bool handleSpecialKey(QKeyEvent *event)
         {
             const auto mods = event->modifiers() &
@@ -49,6 +103,7 @@ namespace dawn::gui
             if (mods == Qt::NoModifier && event->key() == Qt::Key_Escape)
             {
                 clear();
+                applyPlaceholder();
                 if (auto *le = findChild<QLineEdit *>())
                     le->clearFocus();
                 clearFocus();
@@ -83,6 +138,7 @@ namespace dawn::gui
             }
             else if (event->type() == QEvent::FocusOut)
             {
+                applyPlaceholder();
                 if (onFocusOut)
                     onFocusOut();
             }
@@ -98,9 +154,10 @@ namespace dawn::gui
 
         void focusOutEvent(QFocusEvent *event) override
         {
+            QKeySequenceEdit::focusOutEvent(event);
+            applyPlaceholder();
             if (onFocusOut)
                 onFocusOut();
-            QKeySequenceEdit::focusOutEvent(event);
         }
 
         void keyPressEvent(QKeyEvent *event) override
@@ -109,6 +166,9 @@ namespace dawn::gui
                 return;
             QKeySequenceEdit::keyPressEvent(event);
         }
+
+    private:
+        QString placeholder_;
     };
 
     // Green -> Yellow -> Red gradient audio level / VAD meter (pure QPainter, LGPLv3-friendly).

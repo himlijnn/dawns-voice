@@ -36,6 +36,9 @@ namespace dawn::i18n
         const char *aboutLicensesGroup;
         const char *aboutIconCredit;
         const char *btnOk;
+        const char *btnCancel;
+        const char *btnYes;
+        const char *btnNo;
         const char *menuLanguage;
         const char *menuTheme;
         const char *themeSystem;
@@ -56,21 +59,23 @@ namespace dawn::i18n
 
         const char *tabGeneral;
         const char *tabPresetConfig;
+        const char *tabAudioProc;
         const char *tabShortcuts;
 
         const char *groupShortcuts;
         const char *shortcutsHint;
+        const char *hkPlaceholder;
         const char *hkToggleLive;
         const char *hkToggleBypass;
         const char *hkNextPreset;
         const char *hkPrevPreset;
-        const char *hkAutoCalib;
         const char *hkRefreshDevices;
         const char *btnClear;
         const char *btnResetShortcuts;
 
         const char *groupPresets;
         const char *labelPreset;
+        const char *presetTooltipHint;
         const char *btnSave;
         const char *btnSaveAs;
         const char *btnDelete;
@@ -84,7 +89,27 @@ namespace dawn::i18n
         const char *msgPresetLoaded;
         const char *msgPresetDeleted;
 
-        const char *checkLowLatency;
+        const char *labelStftWindow;
+        const char *stftWindowHint;
+        const char *groupBatchFiles;
+        const char *btnImportAudio;
+        const char *btnRemoveSelected;
+        const char *btnClearList;
+        const char *groupBatchExport;
+        const char *labelBatchPreset;
+        const char *labelBatchFormat;
+        const char *batchFmtSource;
+        const char *labelBatchOutDir;
+        const char *batchOutDirPlaceholder;
+        const char *btnBrowseDir;
+        const char *btnStartExport;
+        const char *btnCancelExport;
+        const char *batchStatusIdle;
+        const char *batchDlgOpenTitle;
+        const char *batchFileFilter;
+        const char *batchDlgDirTitle;
+        const char *batchNoFiles;
+        const char *batchCancelled;
 
         const char *groupRouting;
         const char *labelInputMic;
@@ -103,7 +128,6 @@ namespace dawn::i18n
         const char *meterPostDenoise;
         const char *meterVad;
         const char *meterOutputLR;
-        const char *btnAutoCalib;
         const char *vadOpen;
         const char *vadMute;
 
@@ -147,10 +171,45 @@ namespace dawn::i18n
         const char *chkHaas;
         const char *lblHaasDelay;
 
+        // Parameter tooltips
+        const char *tipHpf;
+        const char *tipHpfCutoff;
+        const char *tipRnnoise;
+        const char *tipRnnoiseMix;
+        const char *tipVad;
+        const char *tipVadThresh;
+        const char *tipVadGrace;
+        const char *tipVadLookahead;
+        const char *tipGate;
+        const char *tipGateThresh;
+
+        const char *tipInputGain;
+        const char *tipInputPitch;
+        const char *tipInputFormant;
+        const char *tipPitch1;
+        const char *tipPitch1Shift;
+        const char *tipPitch2;
+        const char *tipPitch2Shift;
+        const char *tipPitch2Formant;
+        const char *tipMasterGain;
+
+        const char *tipOtt;
+        const char *tipOttDepth;
+        const char *tipOttOutGain;
+        const char *tipBitcrush;
+        const char *tipBitcrushSr;
+        const char *tipReverb;
+        const char *tipReverbMix;
+        const char *tipReverbDecay;
+        const char *tipDelay;
+        const char *tipDelayTime;
+        const char *tipDelayMix;
+        const char *tipHaas;
+        const char *tipHaasDelay;
+
         const char *statusReady;
         const char *statusStopped;
         const char *statusReset;
-        const char *statusSpeakFirst;
     };
 
     inline const Strings &tr(Lang lang) noexcept
@@ -166,8 +225,11 @@ namespace dawn::i18n
             "关于 Dawn's Voice",
             "实时还原 Dawn Hisomeru 的语音效果",
             "开源许可",
-            "软件图标由 lijnn 独立创作，基于游戏 vivid/stasis 的原创角色 Dawn Hisomeru。",
+            "软件图标由 lijnn 创作，基于游戏 vivid/stasis 的原创角色 Dawn Hisomeru。",
             "确定",
+            "取消",
+            "确定",
+            "取消",
             "语言",
             "主题",
             "跟随系统",
@@ -188,21 +250,23 @@ namespace dawn::i18n
 
             "通用",
             "预设配置",
+            "音频处理",
             "快捷键",
 
             "全局快捷键绑定",
             "按下单个按键或组合键以绑定，按 Esc 清除。",
+            "请按下快捷键",
             "启动处理 / 停止：",
             "旁路切换：",
             "切换下一个预设：",
             "切换上一个预设：",
-            "自动校准基频：",
             "刷新音频设备：",
             "清除",
             "恢复默认",
 
             "预设管理",
             "当前预设：",
+            "将光标置于各参数选项上可查看详细说明。",
             "保存",
             "另存为...",
             "删除",
@@ -216,7 +280,27 @@ namespace dawn::i18n
             "已加载预设：",
             "已删除预设：",
 
-            "低延迟模式 (适合实时推流)",
+            "分析窗口：",
+            "推荐 50 ms；数值高时处理质量更好，但输出延迟更高。",
+            "待处理音频文件",
+            "导入音频...",
+            "移除选中",
+            "清空列表",
+            "批量导出设置",
+            "应用预设：",
+            "导出格式：",
+            "保留源格式",
+            "输出目录：",
+            "默认输出到源文件所在目录",
+            "选择目录...",
+            "开始批量导出",
+            "取消导出",
+            "支持 WAV / MP3 / OGG / FLAC，可保留源格式或指定导出格式。",
+            "选择待处理的音频文件",
+            "音频文件 (*.wav *.mp3 *.ogg *.flac);;所有文件 (*.*)",
+            "选择输出目录",
+            "请先导入至少一个音频文件。",
+            "已取消批量导出。",
 
             "音频路由",
             "输入设备：",
@@ -235,7 +319,6 @@ namespace dawn::i18n
             "降噪后电平：",
             "语音激活 (VAD)：",
             "输出电平 (L/R)：",
-            "自动校准基频",
             "开启",
             "静音",
 
@@ -278,10 +361,44 @@ namespace dawn::i18n
             "哈斯立体声拓宽 (Haas Widener)",
             "声道延迟 (Channel Delay)：",
 
+            "切除人声基频以下的低频底噪（如风声、桌面震动、电流嗡声）。",
+            "低于该频率的低频成分将被衰减，一般人声建议 70–100 Hz。",
+            "基于深度学习的实时语音降噪，可抑制风扇、键盘与环境噪声。",
+            "控制降噪后信号与原声的混合比例（1.0 为完全降噪，调低可保留更多自然高频）。",
+            "根据 RNNoise 语音概率自动开关门控，无人说话时静音以减少底噪泄露。",
+            "判定为人声所需的最小概率阈值；过高易吞字，过低易误触发。",
+            "停止说话后继续保持开启的时间，避免句尾或轻音被突然截断。",
+            "提前缓冲少量音频，使门控在字头发出前平滑打开，避免吞掉开头辅音。",
+            "按输入音量（dBFS）进行硬门控，低于门限的声音将被静音。",
+            "触发噪声门开启的最低音量；环境安静时可调低，底噪大时适当调高。",
+
+            "预处理后的输入增益；用于补偿麦克风音量偏小或避免过载削波。",
+            "按自身声线微调输入音高（如男声可适当调高），以对齐目标声线区间。",
+            "按自身声线微调输入共振峰（音色明暗与喉腔大小），配合输入音高使用。",
+            "启用微失谐和声层，叠加细微音高偏移以增加电子合成感与厚度。",
+            "微失谐和声层的半音偏移量（通常为小幅正负微调）。",
+            "启用主音高与共振峰变换，是还原 Dawn 角色声线的核心处理模块。",
+            "主声线的移调量（半音）；调高偏清亮尖细，调低偏低沉。",
+            "独立调节声道共振峰（不改变音高）；调高偏清脆少女感，调低偏厚重。",
+            "最终输出总音量调节；输出电平偏红削波时请适当调低。",
+
+            "类似 OTT 的多段上下压缩器，同时提亮弱音与压制峰值，让声音更紧凑靠前。",
+            "多段压缩的混合深度；声音发糊或齿音过重时可适当调低。",
+            "多段压缩后的补偿增益，用于平衡压缩带来的音量变化。",
+            "降低有效采样率以制造复古电子 / 像素游戏感的 Lo-Fi 颗粒失真。",
+            "降采样目标频率；数值越低失真越明显，声音发糊听不清时可调高或关闭。",
+            "为人声添加空间混响，营造空灵与空间包围感。",
+            "混响干湿比；过高会导致咬字模糊，实时语音建议保持较低数值。",
+            "混响尾音的衰减时长（秒）；数值越大空间感越空旷。",
+            "立体声回声延迟效果，为尾音增加轻微层次感。",
+            "每次回声的间隔时间（毫秒）。",
+            "延迟回声的干湿比；过高容易干扰说话清晰度。",
+            "通过微小的左右声道时间差制造立体声宽广感（单声道下可能产生轻微梳状滤波）。",
+            "左右声道之间的延迟差（毫秒）；一般 5–15 ms 即可获得明显立体声宽度。",
+
             "就绪。实时监听请佩戴耳机，或输出至虚拟声卡接入 OBS / 语音软件。",
             "已停止。",
-            "已恢复为 Dawn Hisomeru 默认参数。",
-            "请先对着麦克风说几句话以测量平均基频，再点击校准。"};
+            "已恢复为 Dawn Hisomeru 默认参数。"};
 
         static constexpr Strings kEn{
             "Dawn's Voice",
@@ -296,6 +413,9 @@ namespace dawn::i18n
             "Open Source Licenses",
             "App icon is an original artwork by lijnn, based on Dawn Hisomeru from the game vivid/stasis.",
             "OK",
+            "Cancel",
+            "Yes",
+            "No",
             "Language",
             "Theme",
             "Follow System",
@@ -316,21 +436,23 @@ namespace dawn::i18n
 
             "General",
             "Preset Config",
+            "Audio Processing",
             "Shortcuts",
 
             "Global Keyboard Shortcuts",
             "Press a key or combination to bind; press Esc to clear.",
+            "Press shortcut",
             "Start / Stop Processing:",
             "Toggle Bypass:",
             "Next Preset:",
             "Previous Preset:",
-            "Auto-Calibrate Pitch:",
             "Refresh Audio Devices:",
             "Clear",
             "Reset Default",
 
             "Preset Management",
             "Active Preset:",
+            "Tip: Hover over any parameter to view detailed explanations.",
             "Save",
             "Save As...",
             "Delete",
@@ -344,7 +466,27 @@ namespace dawn::i18n
             "Preset loaded: ",
             "Preset deleted: ",
 
-            "Low Latency Mode (Ideal for Live Streaming)",
+            "Analysis Window:",
+            "Recommend 50 ms; higher values may improve audio quality, but increase output latency.",
+            "Input Audio Files",
+            "Import Audio...",
+            "Remove Selected",
+            "Clear List",
+            "Batch Export Settings",
+            "Preset:",
+            "Format:",
+            "Keep Source",
+            "Output Folder:",
+            "Default: same folder as source file",
+            "Browse...",
+            "Start Batch Export",
+            "Cancel",
+            "Supports WAV / MP3 / OGG / FLAC; exports in source or chosen format.",
+            "Select Audio Files",
+            "Audio Files (*.wav *.mp3 *.ogg *.flac);;All Files (*.*)",
+            "Select Output Folder",
+            "Please import at least one audio file first.",
+            "Batch export cancelled.",
 
             "Audio Routing",
             "Input Device:",
@@ -363,7 +505,6 @@ namespace dawn::i18n
             "Post-Denoise:",
             "Voice Activity (VAD):",
             "Output Level (L/R):",
-            "Auto-Calibrate Pitch",
             "ON",
             "MUTED",
 
@@ -406,10 +547,44 @@ namespace dawn::i18n
             "Haas Stereo Widener",
             "Channel Delay:",
 
+            "Cuts low-frequency rumble below speech (wind, desk vibration, hum).",
+            "Frequencies below this cutoff are attenuated; 70–100 Hz is typical for voice.",
+            "Neural real-time speech denoiser that suppresses fan, keyboard, and ambient noise.",
+            "Wet/dry blend of denoised audio (1.0 = full denoise; lower keeps more natural highs).",
+            "Automatically mutes non-speech segments using RNNoise voice probability.",
+            "Minimum voice probability to open the gate; too high clips words, too low lets noise through.",
+            "Time the gate stays open after speech stops, preventing abrupt word cutoffs.",
+            "Short look-ahead buffer so the gate opens smoothly before initial consonants.",
+            "Level-based noise gate that mutes audio below the dBFS threshold.",
+            "Minimum input level to open the gate; raise in noisy rooms, lower in quiet rooms.",
+
+            "Input gain before pitch shifting; boosts quiet mics or tames hot signals.",
+            "Shifts input pitch to compensate for your own voice range before main FX.",
+            "Shifts input formant (vocal tract timbre) to match your voice before main FX.",
+            "Enables the subtle detuned harmony layer for synthetic thickness.",
+            "Semitone shift for the detune layer (typically a small offset).",
+            "Enables the main pitch & formant shifter — the core of Dawn's voice.",
+            "Main pitch shift in semitones; higher sounds brighter, lower sounds deeper.",
+            "Shifts vocal tract formant independently of pitch; higher sounds brighter, lower fuller.",
+            "Final master output gain; lower if the output meter clips red.",
+
+            "OTT-style multiband up/down compressor for a tight, bright, upfront presence.",
+            "Blend depth of multiband compression; lower if speech sounds muddy or harsh.",
+            "Post-compressor makeup gain to balance overall loudness.",
+            "Reduces effective sample rate for a retro lo-fi / pixel-game texture.",
+            "Target sample rate; lower adds stronger lo-fi grit, raise or disable for clearer speech.",
+            "Adds spatial reverb for an airy, atmospheric feel.",
+            "Reverb wet/dry mix; keep modest for clear speech intelligibility.",
+            "Reverb tail decay time in seconds; higher creates a larger space.",
+            "Stereo echo delay adding subtle depth to vocal tails.",
+            "Delay time between echoes in milliseconds.",
+            "Delay wet/dry mix; too high can clutter fast speech.",
+            "Adds a tiny L/R channel delay for stereo width (subtle comb filtering in mono).",
+            "Delay offset between left and right channels in ms (5–15 ms is typical).",
+
             "Ready. Use headphones for live monitoring, or route output to a virtual cable for OBS / voice apps.",
             "Stopped.",
-            "Reset to Dawn Hisomeru default parameters.",
-            "Speak a few words into the microphone first to measure your average pitch, then click calibrate."};
+            "Reset to Dawn Hisomeru default parameters."};
 
         return (lang == Lang::ZhCN) ? kZh : kEn;
     }

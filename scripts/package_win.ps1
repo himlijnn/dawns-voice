@@ -112,6 +112,8 @@ New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
 Write-Host "==> Staging portable files in $StageDir..." -ForegroundColor Cyan
 Copy-Item $ExeSrc $StageDir
+$ShineDll = Join-Path $BuildDir "shine.dll"
+if (Test-Path $ShineDll) { Copy-Item $ShineDll $StageDir }
 
 # Deploy Qt runtime DLLs & platform/style plugins
 $Windeployqt = ""

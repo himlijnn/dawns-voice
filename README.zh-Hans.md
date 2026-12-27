@@ -17,22 +17,24 @@
 
 ## 功能
 
-- 实时音频处理链
-- 低延迟模式
+- 实时音频处理链（可调节 STFT 分析窗口以权衡延迟与质量）
+- 多输出设备支持（可同时输出至虚拟声卡与耳机监听）
 - AI 降噪与语音激活
+- 批量音频文件处理
 - 全局自定义快捷键
 - 内置默认预设，支持修改参数和切换预设
-
 
 ## 快速开始
 
 在 [Releases](https://github.com/himlijnn/dawns-voice/releases) 下载最新构建版并运行。
 
 > [!TIP]
-> - **首次校准**：不同用户声音差异较大，启动处理后对着麦克风说几句话，使用**自动校准基频**即可自动补偿输入音高。
-> - **虚拟声卡**：将本软件的**输出设备**选为虚拟声卡输入端，再在 OBS 等语音软件中将麦克风选为虚拟声卡输出端；实时监听时建议佩戴耳机。
+> - **分析窗口**：默认 50 ms。数值高时处理质量更好，但输出延迟更高；音频处理期间数值锁定。
+> - **虚拟声卡与监听**：将本软件的输出设备选为虚拟声卡输入端，再在 OBS 等语音软件中将麦克风选为虚拟声卡输出端；实时监听时建议佩戴耳机。
+> - **降噪与门控**：安静环境或出现吞字时，适当调低 **VAD 触发阈值** 与 **噪声门门限阈值**。
+> - **音高匹配**：原声偏低可调高**输入音高偏置**（如成年男性约 6.0 st）。
+> - **清晰度**：**目标采样率**默认 12800 Hz，若直播时声音模糊可调至 16000 Hz 左右。
 > - **后台运行**：关闭窗口默认最小化到系统托盘，托盘图标会指示当前状态，右键可直接切换预设。
-> - 若出现断续或吞字，可在**降噪与门控**中适当调低 **VAD 触发阈值**或**噪声门门限阈值**。
 
 ## 从源码构建
 
@@ -52,10 +54,15 @@ cmake --workflow --preset release
 
 
 - [Qt](https://github.com/qt/qtbase) - LGPL-3.0
+- [Free Lossless Audio Codec](https://github.com/xiph/flac) - BSD-3-Clause
 - [miniaudio](https://github.com/mackron/miniaudio) - MIT-0
+- [Ogg](https://github.com/xiph/ogg) - BSD-3-Clause
 - [RNNoise](https://github.com/xiph/rnnoise) - BSD-3-Clause
+- [Shine](https://github.com/toots/shine) - LGPL-2.0
 - [Signalsmith Linear](https://github.com/Signalsmith-Audio/linear) - MIT
-- [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) - MIT 
+- [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) - MIT
+- [stb](https://github.com/nothings/stb) - MIT
+- [Vorbis](https://github.com/xiph/vorbis) - BSD-3-Clause
 
 
 

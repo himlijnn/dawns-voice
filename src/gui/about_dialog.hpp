@@ -2,17 +2,27 @@
 #pragma once
 
 #include <QDialog>
+#include <QFile>
 #include <QFont>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMouseEvent>
+#include <QPainter>
 #include <QPalette>
 #include <QPixmap>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QTimer>
 #include <QVBoxLayout>
+#include <QWidget>
 #include <QtGlobal>
 
+#include <functional>
+#include <vector>
+
+#include "core/audio_host.hpp"
 #include "core/i18n.hpp"
 #include "gui/icon_loader.hpp"
 #include "gui/theme.hpp"
@@ -51,10 +61,77 @@ namespace dawn::gui
 #endif
     }
 
+    class ClickableEggIcon final : public QWidget
+    {
+    public:
+        explicit ClickableEggIcon(const QPixmap &normalPm,
+                                  const QPixmap &altPm,
+                                  std::function<void()> onClick,
+                                  QWidget *parent = nullptr)
+            : QWidget(parent),
+              normalPixmap_(prepareSupersampled(normalPm)),
+              altPixmap_(prepareSupersampled(altPm)),
+              onClick_(std::move(onClick))
+        {
+            setFixedSize(96, 96);
+            setCursor(Qt::PointingHandCursor);
+        }
+
+        void setAltActive(bool active)
+        {
+            if (altActive_ != active)
+            {
+                altActive_ = active;
+                update();
+            }
+        }
+
+    protected:
+        void mousePressEvent(QMouseEvent *event) override
+        {
+            if (event->button() == Qt::LeftButton)
+            {
+                if (onClick_)
+                    onClick_();
+                event->accept();
+                return;
+            }
+            QWidget::mousePressEvent(event);
+        }
+
+        void paintEvent(QPaintEvent *) override
+        {
+            const QPixmap &pm = (altActive_ && !altPixmap_.isNull()) ? altPixmap_ : normalPixmap_;
+            if (pm.isNull())
+                return;
+            QPainter p(this);
+            p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            p.drawPixmap(rect(), pm);
+        }
+
+    private:
+        // Upscale pixel art by an integer factor first, then downscale smoothly to avoid 1.5x mixel aliasing
+        static QPixmap prepareSupersampled(const QPixmap &src)
+        {
+            if (src.isNull())
+                return src;
+            if (src.width() < 256)
+                return src.scaled(256, 256, Qt::KeepAspectRatio, Qt::FastTransformation);
+            return src;
+        }
+
+        QPixmap normalPixmap_;
+        QPixmap altPixmap_;
+        std::function<void()> onClick_;
+        bool altActive_ = false;
+    };
+
     class AboutDialog final : public QDialog
     {
     public:
-        AboutDialog(dawn::i18n::Lang lang, bool isDark, QWidget *parent = nullptr)
+        AboutDialog(dawn::i18n::Lang lang, bool isDark,
+                    const std::vector<int> &playbackDevIndices,
+                    QWidget *parent = nullptr)
             : QDialog(parent), isDark_(isDark)
         {
             const auto &s = dawn::i18n::tr(lang);
@@ -70,15 +147,36 @@ namespace dawn::gui
             auto *header = new QHBoxLayout();
             header->setSpacing(14);
 
-            auto *iconLbl = new QLabel(this);
-            const QPixmap pm = loadIconPixmap(64);
-            if (!pm.isNull())
+            // Pre-warm audio devices for zero-latency easter egg playback
             {
-                iconLbl->setPixmap(pm.scaled(96, 96, Qt::KeepAspectRatio, Qt::FastTransformation));
+                QFile f(QStringLiteral(":/lock.ogg"));
+                if (f.open(QIODevice::ReadOnly))
+                {
+                    const QByteArray bytes = f.readAll();
+                    if (!bytes.isEmpty())
+                        eggPlayer_.prepare(bytes.constData(), static_cast<size_t>(bytes.size()), playbackDevIndices);
+                }
             }
-            iconLbl->setFixedSize(96, 96);
-            iconLbl->setAlignment(Qt::AlignCenter);
-            header->addWidget(iconLbl, 0, Qt::AlignVCenter);
+
+            eggPollTimer_ = new QTimer(this);
+            eggPollTimer_->setInterval(16);
+            connect(eggPollTimer_, &QTimer::timeout, this, [this]
+                    {
+                        const bool playing = eggPlayer_.isPlaying();
+                        if (iconWidget_)
+                            iconWidget_->setAltActive(playing);
+                        if (!playing)
+                            eggPollTimer_->stop(); });
+
+            const QPixmap pm = loadIconPixmap(256);
+            const QPixmap altPm(QStringLiteral(":/icon_alt.png"));
+            iconWidget_ = new ClickableEggIcon(pm, altPm, [this]
+                                               {
+                                                   eggPlayer_.trigger();
+                                                   if (iconWidget_)
+                                                       iconWidget_->setAltActive(true);
+                                                   eggPollTimer_->start(); }, this);
+            header->addWidget(iconWidget_, 0, Qt::AlignVCenter);
 
             auto *titleCol = new QVBoxLayout();
             titleCol->setContentsMargins(0, 0, 0, 0);
@@ -118,12 +216,15 @@ namespace dawn::gui
 
             // 2. Open Source Licenses
             auto *licBox = new QGroupBox(QString::fromUtf8(s.aboutLicensesGroup), this);
-            auto *grid = new QGridLayout(licBox);
-            grid->setContentsMargins(12, 10, 12, 10);
-            grid->setHorizontalSpacing(16);
-            grid->setVerticalSpacing(8);
-            grid->setColumnStretch(0, 1);
-            grid->setColumnStretch(1, 0);
+            auto *licBoxLayout = new QVBoxLayout(licBox);
+            licBoxLayout->setContentsMargins(6, 6, 6, 6);
+
+            auto *licContent = new QWidget();
+            licContent->setBackgroundRole(QPalette::Window);
+            licContent->setAutoFillBackground(false);
+            auto *listLayout = new QVBoxLayout(licContent);
+            listLayout->setContentsMargins(6, 4, 12, 4);
+            listLayout->setSpacing(8);
 
             struct LibraryEntry
             {
@@ -132,59 +233,86 @@ namespace dawn::gui
                 QString githubUrl;
             };
 
-            const QString qtName = QStringLiteral("Qt").arg(QString::fromLatin1(qVersion()));
             const LibraryEntry entries[] = {
-                {qtName,
+                {QStringLiteral("Qt"),
                  QStringLiteral("LGPL-3.0"),
                  QStringLiteral("https://github.com/qt/qtbase")},
-
+                {QStringLiteral("Free Lossless Audio Codec"),
+                 QStringLiteral("BSD-3-Clause"),
+                 QStringLiteral("https://github.com/xiph/flac")},
                 {QStringLiteral("miniaudio"),
                  QStringLiteral("MIT-0"),
                  QStringLiteral("https://github.com/mackron/miniaudio")},
+                {QStringLiteral("Ogg"),
+                 QStringLiteral("BSD-3-Clause"),
+                 QStringLiteral("https://github.com/xiph/ogg")},
                 {QStringLiteral("RNNoise"),
                  QStringLiteral("BSD-3-Clause"),
                  QStringLiteral("https://github.com/xiph/rnnoise")},
+                {QStringLiteral("Shine"),
+                 QStringLiteral("LGPL-2.0"),
+                 QStringLiteral("https://github.com/toots/shine")},
                 {QStringLiteral("Signalsmith Linear"),
                  QStringLiteral("MIT"),
                  QStringLiteral("https://github.com/Signalsmith-Audio/linear")},
                 {QStringLiteral("Signalsmith Stretch"),
                  QStringLiteral("MIT"),
                  QStringLiteral("https://github.com/Signalsmith-Audio/signalsmith-stretch")},
-
+                {QStringLiteral("stb"),
+                 QStringLiteral("MIT"),
+                 QStringLiteral("https://github.com/nothings/stb")},
+                {QStringLiteral("Vorbis"),
+                 QStringLiteral("BSD-3-Clause"),
+                 QStringLiteral("https://github.com/xiph/vorbis")},
             };
 
             const QString linkHex = palette().color(QPalette::Link).name();
-            int row = 0;
             for (const auto &e : entries)
             {
                 auto *itemCol = new QVBoxLayout();
                 itemCol->setContentsMargins(0, 0, 0, 0);
                 itemCol->setSpacing(1);
 
-                auto *libLbl = new QLabel(e.name, licBox);
-                itemCol->addWidget(libLbl);
+                auto *topRow = new QHBoxLayout();
+                topRow->setContentsMargins(0, 0, 0, 0);
+                topRow->setSpacing(8);
+                auto *libLbl = new QLabel(e.name, licContent);
+                auto *licLbl = new QLabel(e.license, licContent);
+                licLbl->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                applyMutedColor(licLbl);
+                topRow->addWidget(libLbl);
+                topRow->addStretch();
+                topRow->addWidget(licLbl);
+                itemCol->addLayout(topRow);
 
                 if (!e.githubUrl.isEmpty())
                 {
                     auto *urlLbl = new QLabel(
                         QStringLiteral("<a href=\"%1\" style=\"color:%2; text-decoration:none;\">%1</a>")
                             .arg(e.githubUrl, linkHex),
-                        licBox);
+                        licContent);
                     urlLbl->setOpenExternalLinks(true);
                     urlLbl->setTextInteractionFlags(Qt::TextBrowserInteraction);
+                    urlLbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
                     itemCol->addWidget(urlLbl);
                 }
 
-                auto *licLbl = new QLabel(e.license, licBox);
-                licLbl->setAlignment(Qt::AlignRight | Qt::AlignTop);
-                applyMutedColor(licLbl);
-
-                grid->addLayout(itemCol, row, 0);
-                grid->addWidget(licLbl, row, 1, Qt::AlignRight | Qt::AlignTop);
-                ++row;
+                listLayout->addLayout(itemCol);
             }
+            listLayout->addStretch();
 
-            root->addWidget(licBox);
+            auto *licScroll = new QScrollArea(licBox);
+            licScroll->setWidget(licContent);
+            licScroll->setWidgetResizable(true);
+            licScroll->setFrameShape(QFrame::NoFrame);
+            licScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            licScroll->setBackgroundRole(QPalette::Window);
+            licScroll->setAutoFillBackground(false);
+            licScroll->viewport()->setBackgroundRole(QPalette::Window);
+            licScroll->viewport()->setAutoFillBackground(false);
+            licBoxLayout->addWidget(licScroll);
+
+            root->addWidget(licBox, 1);
 
             // 3. Icon credit line below Open Source Licenses
             auto *iconCreditLbl = new QLabel(QString::fromUtf8(s.aboutIconCredit), this);
@@ -208,9 +336,7 @@ namespace dawn::gui
             footer->addWidget(okBtn);
             root->addLayout(footer);
 
-            setMinimumWidth(460);
-            adjustSize();
-            setFixedSize(sizeHint());
+            setFixedSize(560, 560);
         }
 
     protected:
@@ -229,6 +355,9 @@ namespace dawn::gui
         }
 
         bool isDark_ = false;
+        dawn::OneShotAudioPlayer eggPlayer_;
+        ClickableEggIcon *iconWidget_ = nullptr;
+        QTimer *eggPollTimer_ = nullptr;
     };
 
 } // namespace dawn::gui

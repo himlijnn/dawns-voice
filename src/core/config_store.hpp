@@ -36,7 +36,11 @@ namespace dawn
         int captureDeviceIndex = -1;
         int playbackDeviceIndex = -1;
         std::vector<int> extraPlaybackDeviceIndices;
-        bool lowLatency = true;
+        float stftWindowMs = 50.0f;
+        std::string batchOutputDir;
+        std::string batchOutputFormat = "source"; // "source", "wav", "mp3", "ogg", "flac"
+        int windowWidth = 560;
+        int windowHeight = 560;
         bool minimizeToTray = true;
 
         // Customizable keyboard shortcuts (empty by default; user binds in Shortcuts tab)
@@ -44,7 +48,6 @@ namespace dawn
         std::string hkToggleBypass = "";
         std::string hkNextPreset = "";
         std::string hkPrevPreset = "";
-        std::string hkAutoCalib = "";
         std::string hkRefreshDevices = "";
 
         void resetShortcuts()
@@ -53,7 +56,6 @@ namespace dawn
             hkToggleBypass.clear();
             hkNextPreset.clear();
             hkPrevPreset.clear();
-            hkAutoCalib.clear();
             hkRefreshDevices.clear();
         }
     };
@@ -423,14 +425,20 @@ namespace dawn
                         prefs.extraPlaybackDeviceIndices.push_back(idx);
                 }
             }
-            prefs.lowLatency = detail::readBool(kv, "low_latency", true);
+            const bool legacyLowLat = detail::readBool(kv, "low_latency", true);
+            prefs.stftWindowMs = std::clamp(
+                detail::readFloat(kv, "stft_window_ms", legacyLowLat ? 50.0f : 100.0f),
+                25.0f, 120.0f);
+            prefs.batchOutputDir = detail::readStringAllowEmpty(kv, "batch_output_dir", "");
+            prefs.batchOutputFormat = detail::readString(kv, "batch_output_format", "source");
+            prefs.windowWidth = std::clamp(detail::readInt(kv, "window_width", 560), 460, 4000);
+            prefs.windowHeight = std::clamp(detail::readInt(kv, "window_height", 560), 420, 3000);
             prefs.minimizeToTray = detail::readBool(kv, "minimize_to_tray", true);
 
             prefs.hkToggleLive = detail::readStringAllowEmpty(kv, "hk_toggle_live", prefs.hkToggleLive);
             prefs.hkToggleBypass = detail::readStringAllowEmpty(kv, "hk_toggle_bypass", prefs.hkToggleBypass);
             prefs.hkNextPreset = detail::readStringAllowEmpty(kv, "hk_next_preset", prefs.hkNextPreset);
             prefs.hkPrevPreset = detail::readStringAllowEmpty(kv, "hk_prev_preset", prefs.hkPrevPreset);
-            prefs.hkAutoCalib = detail::readStringAllowEmpty(kv, "hk_auto_calib", prefs.hkAutoCalib);
             prefs.hkRefreshDevices = detail::readStringAllowEmpty(kv, "hk_refresh_devices", prefs.hkRefreshDevices);
             return prefs;
         }
@@ -454,13 +462,16 @@ namespace dawn
                 << "  \"capture_device_index\": " << prefs.captureDeviceIndex << ",\n"
                 << "  \"playback_device_index\": " << prefs.playbackDeviceIndex << ",\n"
                 << "  \"extra_playback_devices\": \"" << extraStr << "\",\n"
-                << "  \"low_latency\": " << (prefs.lowLatency ? "true" : "false") << ",\n"
+                << "  \"stft_window_ms\": " << detail::fmtFloat(prefs.stftWindowMs) << ",\n"
+                << "  \"batch_output_dir\": \"" << detail::jsonEscape(prefs.batchOutputDir) << "\",\n"
+                << "  \"batch_output_format\": \"" << detail::jsonEscape(prefs.batchOutputFormat) << "\",\n"
+                << "  \"window_width\": " << prefs.windowWidth << ",\n"
+                << "  \"window_height\": " << prefs.windowHeight << ",\n"
                 << "  \"minimize_to_tray\": " << (prefs.minimizeToTray ? "true" : "false") << ",\n"
                 << "  \"hk_toggle_live\": \"" << detail::jsonEscape(prefs.hkToggleLive) << "\",\n"
                 << "  \"hk_toggle_bypass\": \"" << detail::jsonEscape(prefs.hkToggleBypass) << "\",\n"
                 << "  \"hk_next_preset\": \"" << detail::jsonEscape(prefs.hkNextPreset) << "\",\n"
                 << "  \"hk_prev_preset\": \"" << detail::jsonEscape(prefs.hkPrevPreset) << "\",\n"
-                << "  \"hk_auto_calib\": \"" << detail::jsonEscape(prefs.hkAutoCalib) << "\",\n"
                 << "  \"hk_refresh_devices\": \"" << detail::jsonEscape(prefs.hkRefreshDevices) << "\"\n"
                 << "}\n";
             return ofs.good();

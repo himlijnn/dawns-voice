@@ -31,6 +31,8 @@ int main(int argc, char** argv) {
     }
     dawn::VoiceFXTelemetry telemetry;
 
+    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
+        Qt::HighDpiScaleFactorRoundingPolicy::RoundPreferFloor);
     QApplication app(argc, argv);
     app.setApplicationName("Dawn's Voice");
 
