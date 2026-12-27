@@ -4,8 +4,11 @@
 
 #include "core/audio_host.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
+#include <memory>
 
 namespace dawn
 {
@@ -129,6 +132,98 @@ namespace dawn
         return res;
     }
 
+    struct AuxOutput
+    {
+        ma_device device{};
+        ma_pcm_rb rb{};
+        bool devInit = false;
+        bool rbInit = false;
+        ma_uint32 maxBufferedFrames = 2048;
+        std::string name;
+
+        static void playbackCallback(ma_device *pDev, void *pOut, const void *, ma_uint32 frameCount) noexcept
+        {
+            auto *aux = static_cast<AuxOutput *>(pDev->pUserData);
+            auto *dst = static_cast<float *>(pOut);
+            if (!aux || !aux->rbInit || !dst)
+            {
+                if (dst)
+                    std::memset(dst, 0, frameCount * 2 * sizeof(float));
+                return;
+            }
+
+            ma_uint32 remaining = frameCount;
+            float *writePtr = dst;
+            while (remaining > 0)
+            {
+                ma_uint32 toRead = remaining;
+                void *rbPtr = nullptr;
+                if (ma_pcm_rb_acquire_read(&aux->rb, &toRead, &rbPtr) != MA_SUCCESS || toRead == 0)
+                {
+                    break;
+                }
+                std::memcpy(writePtr, rbPtr, toRead * 2 * sizeof(float));
+                ma_pcm_rb_commit_read(&aux->rb, toRead);
+                writePtr += toRead * 2;
+                remaining -= toRead;
+            }
+            if (remaining > 0)
+            {
+                std::memset(writePtr, 0, remaining * 2 * sizeof(float));
+            }
+        }
+
+        void pushFrames(const float *stereo, ma_uint32 frameCount) noexcept
+        {
+            if (!rbInit || !devInit)
+                return;
+
+            // Keep latency bounded if aux device clock drifts slower than primary
+            const ma_uint32 avail = ma_pcm_rb_available_read(&rb);
+            if (avail > maxBufferedFrames)
+            {
+                ma_uint32 drop = avail - (maxBufferedFrames / 2);
+                void *unused = nullptr;
+                if (ma_pcm_rb_acquire_read(&rb, &drop, &unused) == MA_SUCCESS && drop > 0)
+                {
+                    ma_pcm_rb_commit_read(&rb, drop);
+                }
+            }
+
+            ma_uint32 remaining = frameCount;
+            const float *src = stereo;
+            while (remaining > 0)
+            {
+                ma_uint32 toWrite = remaining;
+                void *rbPtr = nullptr;
+                if (ma_pcm_rb_acquire_write(&rb, &toWrite, &rbPtr) != MA_SUCCESS || toWrite == 0)
+                {
+                    break;
+                }
+                std::memcpy(rbPtr, src, toWrite * 2 * sizeof(float));
+                ma_pcm_rb_commit_write(&rb, toWrite);
+                src += toWrite * 2;
+                remaining -= toWrite;
+            }
+        }
+
+        void close()
+        {
+            if (devInit)
+            {
+                ma_device_uninit(&device);
+                devInit = false;
+            }
+            if (rbInit)
+            {
+                ma_pcm_rb_uninit(&rb);
+                rbInit = false;
+            }
+        }
+
+        ~AuxOutput() { close(); }
+    };
+
     struct LiveAudioHost::Impl
     {
         ma_context ctx{};
@@ -136,6 +231,9 @@ namespace dawn
         bool ctxInit = false;
         bool devInit = false;
         bool running = false;
+
+        std::vector<std::unique_ptr<AuxOutput>> auxOutputs;
+        std::atomic<bool> auxActive{false};
 
         DawnVoiceEngine engine;
         VoiceFXParams *params = nullptr;
@@ -156,6 +254,14 @@ namespace dawn
             }
             self->engine.processBlockInterleaved(inMono, outStereo, static_cast<int>(frameCount),
                                                  *self->params, self->telemetry);
+            if (self->auxActive.load(std::memory_order_acquire))
+            {
+                for (auto &aux : self->auxOutputs)
+                {
+                    if (aux)
+                        aux->pushFrames(outStereo, frameCount);
+                }
+            }
         }
     };
 
@@ -168,7 +274,7 @@ namespace dawn
     }
 
     bool LiveAudioHost::start(int captureDevIdx,
-                              int playbackDevIdx,
+                              const std::vector<int> &playbackDevIndices,
                               int sampleRate,
                               int blockSize,
                               bool lowLatency,
@@ -194,6 +300,8 @@ namespace dawn
         impl_->params = &params;
         impl_->telemetry = &telemetry;
 
+        const int primaryPlayIdx = playbackDevIndices.empty() ? -1 : playbackDevIndices.front();
+
         ma_device_config cfg = ma_device_config_init(ma_device_type_duplex);
         cfg.sampleRate = static_cast<ma_uint32>(sampleRate);
         cfg.periodSizeInFrames = static_cast<ma_uint32>(blockSize);
@@ -214,10 +322,10 @@ namespace dawn
             impl_->capName = "System Default";
         }
 
-        if (playbackDevIdx >= 0 && playbackDevIdx < static_cast<int>(playCount))
+        if (primaryPlayIdx >= 0 && primaryPlayIdx < static_cast<int>(playCount))
         {
-            cfg.playback.pDeviceID = &pPlay[playbackDevIdx].id;
-            impl_->playName = pPlay[playbackDevIdx].name;
+            cfg.playback.pDeviceID = &pPlay[primaryPlayIdx].id;
+            impl_->playName = pPlay[primaryPlayIdx].name;
         }
         else
         {
@@ -231,6 +339,63 @@ namespace dawn
             return false;
         }
         impl_->devInit = true;
+
+        // Initialize any additional auxiliary playback outputs (deduplicated by resolved index)
+        std::vector<int> openedPlayIndices;
+        openedPlayIndices.push_back(primaryPlayIdx);
+
+        const ma_uint32 rbCap = static_cast<ma_uint32>(std::max(blockSize * 16, 4096));
+        const ma_uint32 maxBuf = static_cast<ma_uint32>(std::max(blockSize * 6, 1536));
+
+        for (size_t i = 1; i < playbackDevIndices.size(); ++i)
+        {
+            const int idx = playbackDevIndices[i];
+            if (std::find(openedPlayIndices.begin(), openedPlayIndices.end(), idx) != openedPlayIndices.end())
+                continue;
+            openedPlayIndices.push_back(idx);
+
+            auto aux = std::make_unique<AuxOutput>();
+            aux->maxBufferedFrames = maxBuf;
+            if (ma_pcm_rb_init(ma_format_f32, 2, rbCap, nullptr, nullptr, &aux->rb) != MA_SUCCESS)
+                continue;
+            aux->rbInit = true;
+
+            ma_device_config auxCfg = ma_device_config_init(ma_device_type_playback);
+            auxCfg.sampleRate = static_cast<ma_uint32>(sampleRate);
+            auxCfg.periodSizeInFrames = static_cast<ma_uint32>(blockSize);
+            auxCfg.playback.format = ma_format_f32;
+            auxCfg.playback.channels = 2;
+            auxCfg.dataCallback = &AuxOutput::playbackCallback;
+            auxCfg.pUserData = aux.get();
+
+            if (idx >= 0 && idx < static_cast<int>(playCount))
+            {
+                auxCfg.playback.pDeviceID = &pPlay[idx].id;
+                aux->name = pPlay[idx].name;
+            }
+            else
+            {
+                aux->name = "System Default";
+            }
+
+            if (ma_device_init(&impl_->ctx, &auxCfg, &aux->device) != MA_SUCCESS)
+            {
+                aux->close();
+                continue;
+            }
+            aux->devInit = true;
+
+            if (ma_device_start(&aux->device) != MA_SUCCESS)
+            {
+                aux->close();
+                continue;
+            }
+
+            impl_->playName += " + " + aux->name;
+            impl_->auxOutputs.push_back(std::move(aux));
+        }
+
+        impl_->auxActive.store(!impl_->auxOutputs.empty(), std::memory_order_release);
 
         if (ma_device_start(&impl_->device) != MA_SUCCESS)
         {
@@ -247,11 +412,13 @@ namespace dawn
     {
         if (!impl_)
             return;
+        impl_->auxActive.store(false, std::memory_order_release);
         if (impl_->devInit)
         {
             ma_device_uninit(&impl_->device);
             impl_->devInit = false;
         }
+        impl_->auxOutputs.clear();
         if (impl_->ctxInit)
         {
             ma_context_uninit(&impl_->ctx);

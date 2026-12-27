@@ -54,7 +54,7 @@ namespace dawn
         LiveAudioHost &operator=(const LiveAudioHost &) = delete;
 
         bool start(int captureDevIdx,
-                   int playbackDevIdx,
+                   const std::vector<int> &playbackDevIndices,
                    int sampleRate,
                    int blockSize,
                    bool lowLatency,

@@ -35,6 +35,7 @@ namespace dawn
         std::string lastPreset = kDefaultPresetName;
         int captureDeviceIndex = -1;
         int playbackDeviceIndex = -1;
+        std::vector<int> extraPlaybackDeviceIndices;
         bool lowLatency = true;
         bool minimizeToTray = true;
 
@@ -407,6 +408,21 @@ namespace dawn
             prefs.lastPreset = detail::readString(kv, "last_preset", kDefaultPresetName);
             prefs.captureDeviceIndex = detail::readInt(kv, "capture_device_index", -1);
             prefs.playbackDeviceIndex = detail::readInt(kv, "playback_device_index", -1);
+            prefs.extraPlaybackDeviceIndices.clear();
+            {
+                const std::string extra = detail::readStringAllowEmpty(kv, "extra_playback_devices", "");
+                std::istringstream iss(extra);
+                std::string tok;
+                while (std::getline(iss, tok, ','))
+                {
+                    if (tok.empty())
+                        continue;
+                    int idx = -1;
+                    auto [ptr, ec] = std::from_chars(tok.data(), tok.data() + tok.size(), idx);
+                    if (ec == std::errc{})
+                        prefs.extraPlaybackDeviceIndices.push_back(idx);
+                }
+            }
             prefs.lowLatency = detail::readBool(kv, "low_latency", true);
             prefs.minimizeToTray = detail::readBool(kv, "minimize_to_tray", true);
 
@@ -424,12 +440,20 @@ namespace dawn
             std::ofstream ofs(preferencesPath(), std::ios::binary | std::ios::trunc);
             if (!ofs)
                 return false;
+            std::string extraStr;
+            for (size_t i = 0; i < prefs.extraPlaybackDeviceIndices.size(); ++i)
+            {
+                if (i > 0)
+                    extraStr += ',';
+                extraStr += std::to_string(prefs.extraPlaybackDeviceIndices[i]);
+            }
             ofs << "{\n"
                 << "  \"language\": \"" << detail::jsonEscape(prefs.language) << "\",\n"
                 << "  \"theme\": \"" << detail::jsonEscape(prefs.theme) << "\",\n"
                 << "  \"last_preset\": \"" << detail::jsonEscape(prefs.lastPreset) << "\",\n"
                 << "  \"capture_device_index\": " << prefs.captureDeviceIndex << ",\n"
                 << "  \"playback_device_index\": " << prefs.playbackDeviceIndex << ",\n"
+                << "  \"extra_playback_devices\": \"" << extraStr << "\",\n"
                 << "  \"low_latency\": " << (prefs.lowLatency ? "true" : "false") << ",\n"
                 << "  \"minimize_to_tray\": " << (prefs.minimizeToTray ? "true" : "false") << ",\n"
                 << "  \"hk_toggle_live\": \"" << detail::jsonEscape(prefs.hkToggleLive) << "\",\n"

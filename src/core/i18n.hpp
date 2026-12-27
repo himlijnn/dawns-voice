@@ -89,8 +89,11 @@ namespace dawn::i18n
         const char *groupRouting;
         const char *labelInputMic;
         const char *labelOutputDev;
+        const char *labelOutputDevN;
         const char *sysDefault;
         const char *btnRefresh;
+        const char *btnAddOutput;
+        const char *btnRemoveOutput;
         const char *btnStartLive;
         const char *btnStopLive;
         const char *btnBypass;
@@ -218,8 +221,11 @@ namespace dawn::i18n
             "音频路由",
             "输入设备：",
             "输出设备：",
+            "输出设备 %1：",
             "系统默认",
             "刷新设备",
+            "新增输出",
+            "移除",
             "启动处理",
             "停止",
             "旁路",
@@ -343,8 +349,11 @@ namespace dawn::i18n
             "Audio Routing",
             "Input Device:",
             "Output Device:",
+            "Output %1:",
             "System Default",
             "Refresh Devices",
+            "Add Output",
+            "Remove",
             "Start Processing",
             "Stop",
             "Bypass",

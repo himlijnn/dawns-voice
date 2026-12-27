@@ -14,7 +14,12 @@
 #include <QStyleOption>
 #include <QStyleOptionButton>
 #include <QStyleOptionComboBox>
+#include <QStyleOptionFrame>
+#include <QStyleOptionSlider>
+#include <QStyleOptionSpinBox>
 #include <QWidget>
+
+#include <cmath>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -126,10 +131,11 @@ namespace dawn::gui
         return pal;
     }
 
-    // Native style wrapper that preserves Windows smooth hover fade animations while fixing:
-    //   1. 1-pixel horizontal jitter during QWindowsVistaTransition at fractional HiDPI (125%/150%/175%)
-    //      by snapping animated button/combo widths to a multiple of 4 logical px (exact integer
-    //      physical px across 100%/125%/150%/175%/200% DPI!).
+    // Native style wrapper that preserves Windows smooth hover/check fade animations while fixing:
+    //   1. 1-pixel jitter during QWindowsVistaTransition at fractional HiDPI (125%/150%/175%)
+    //      across all 7 animated QWindowsVistaStyle elements (CheckBox, RadioButton, LineEdit,
+    //      PushButton, ComboBox, SpinBox, ScrollBar) by snapping transition rects to exact
+    //      physical-pixel multiples for the active DPR.
     //   2. Missing 1px border on QComboBox dropdown popups.
     class PolishedProxyStyle final : public QProxyStyle
     {
@@ -162,25 +168,71 @@ namespace dawn::gui
                 return;
             }
 
+            if (option && painter)
+            {
+                const int step = dprSnapStep(painter);
+                if (step > 1)
+                {
+                    if (element == PE_IndicatorCheckBox || element == PE_IndicatorRadioButton)
+                    {
+                        const QRect snapped = snapRect(option->rect, step, true);
+                        if (snapped != option->rect)
+                        {
+                            if (const auto *btn = qstyleoption_cast<const QStyleOptionButton *>(option))
+                            {
+                                QStyleOptionButton copy = *btn;
+                                copy.rect = snapped;
+                                QProxyStyle::drawPrimitive(element, &copy, painter, widget);
+                                return;
+                            }
+                            QStyleOption copy = *option;
+                            copy.rect = snapped;
+                            QProxyStyle::drawPrimitive(element, &copy, painter, widget);
+                            return;
+                        }
+                    }
+                    else if (element == PE_FrameLineEdit)
+                    {
+                        const QRect snapped = snapRect(option->rect, step, false);
+                        if (snapped != option->rect)
+                        {
+                            if (const auto *frm = qstyleoption_cast<const QStyleOptionFrame *>(option))
+                            {
+                                QStyleOptionFrame copy = *frm;
+                                copy.rect = snapped;
+                                QProxyStyle::drawPrimitive(element, &copy, painter, widget);
+                                return;
+                            }
+                            QStyleOption copy = *option;
+                            copy.rect = snapped;
+                            QProxyStyle::drawPrimitive(element, &copy, painter, widget);
+                            return;
+                        }
+                    }
+                }
+            }
+
             QProxyStyle::drawPrimitive(element, option, painter, widget);
         }
 
         void drawControl(ControlElement element, const QStyleOption *option,
                          QPainter *painter, const QWidget *widget = nullptr) const override
         {
-            // Snap button bevel width to a multiple of 4 logical px so QWindowsVistaTransition's
-            // ceil(w * dpr) buffer matches GDI's DrawThemeBackground rect to 0 physical px at all DPIs!
-            if (option && element == CE_PushButtonBevel)
+            if (option && painter && element == CE_PushButtonBevel)
             {
-                if (const auto *btn = qstyleoption_cast<const QStyleOptionButton *>(option))
+                const int step = dprSnapStep(painter);
+                if (step > 1)
                 {
-                    const int rem = btn->rect.width() & 3;
-                    if (rem != 0 && btn->rect.width() > 8)
+                    if (const auto *btn = qstyleoption_cast<const QStyleOptionButton *>(option))
                     {
-                        QStyleOptionButton copy = *btn;
-                        copy.rect.adjust(rem / 2, 0, -(rem - rem / 2), 0);
-                        QProxyStyle::drawControl(element, &copy, painter, widget);
-                        return;
+                        const QRect snapped = snapRect(btn->rect, step, false);
+                        if (snapped != btn->rect)
+                        {
+                            QStyleOptionButton copy = *btn;
+                            copy.rect = snapped;
+                            QProxyStyle::drawControl(element, &copy, painter, widget);
+                            return;
+                        }
                     }
                 }
             }
@@ -190,23 +242,88 @@ namespace dawn::gui
         void drawComplexControl(ComplexControl control, const QStyleOptionComplex *option,
                                 QPainter *painter, const QWidget *widget = nullptr) const override
         {
-            // Apply the exact same 4-logical-px width alignment to QComboBox so smooth Windows hover
-            // fade transitions never jitter by 1 physical px at 125%/150%/175% DPI!
-            if (option && control == CC_ComboBox)
+            if (option && painter)
             {
-                if (const auto *cb = qstyleoption_cast<const QStyleOptionComboBox *>(option))
+                const int step = dprSnapStep(painter);
+                if (step > 1)
                 {
-                    const int rem = cb->rect.width() & 3;
-                    if (rem != 0 && cb->rect.width() > 16)
+                    if (control == CC_ComboBox)
                     {
-                        QStyleOptionComboBox copy = *cb;
-                        copy.rect.setWidth(cb->rect.width() - rem);
-                        QProxyStyle::drawComplexControl(control, &copy, painter, widget);
-                        return;
+                        if (const auto *cb = qstyleoption_cast<const QStyleOptionComboBox *>(option))
+                        {
+                            const QRect snapped = snapRect(cb->rect, step, false);
+                            if (snapped != cb->rect)
+                            {
+                                QStyleOptionComboBox copy = *cb;
+                                copy.rect = snapped;
+                                QProxyStyle::drawComplexControl(control, &copy, painter, widget);
+                                return;
+                            }
+                        }
+                    }
+                    else if (control == CC_SpinBox)
+                    {
+                        if (const auto *sb = qstyleoption_cast<const QStyleOptionSpinBox *>(option))
+                        {
+                            const QRect snapped = snapRect(sb->rect, step, false);
+                            if (snapped != sb->rect)
+                            {
+                                QStyleOptionSpinBox copy = *sb;
+                                copy.rect = snapped;
+                                QProxyStyle::drawComplexControl(control, &copy, painter, widget);
+                                return;
+                            }
+                        }
+                    }
+                    else if (control == CC_ScrollBar)
+                    {
+                        if (const auto *sl = qstyleoption_cast<const QStyleOptionSlider *>(option))
+                        {
+                            const QRect snapped = snapRect(sl->rect, step, false);
+                            if (snapped != sl->rect)
+                            {
+                                QStyleOptionSlider copy = *sl;
+                                copy.rect = snapped;
+                                QProxyStyle::drawComplexControl(control, &copy, painter, widget);
+                                return;
+                            }
+                        }
                     }
                 }
             }
             QProxyStyle::drawComplexControl(control, option, painter, widget);
+        }
+
+    private:
+        // Smallest logical pixel multiple that produces exact integer physical pixels at `dpr`:
+        //   100% / 200% -> 1 (no adjustment needed)
+        //   150% / 250% -> 2
+        //   125% / 175% -> 4
+        static int dprSnapStep(const QPainter *painter) noexcept
+        {
+            if (!painter || !painter->device())
+                return 1;
+            const qreal dpr = painter->device()->devicePixelRatioF();
+            if (std::abs(dpr - std::round(dpr)) < 1e-3)
+                return 1;
+            if (std::abs(dpr * 2.0 - std::round(dpr * 2.0)) < 1e-3)
+                return 2;
+            if (std::abs(dpr * 4.0 - std::round(dpr * 4.0)) < 1e-3)
+                return 4;
+            return 4;
+        }
+
+        static QRect snapRect(const QRect &r, int step, bool alwaysSnapHeight) noexcept
+        {
+            int remW = (r.width() > step * 2) ? (r.width() % step) : 0;
+            int remH = (r.height() > step * 2) ? (r.height() % step) : 0;
+            // For tall controls (buttons/combos/spinboxes), avoid shrinking height by 3px (e.g. 23->20);
+            // at 125% DPI rem==3 already rounds identically to ceil, while rem==1/2 causes 1px jitter.
+            if (!alwaysSnapHeight && remH > 2)
+                remH = 0;
+            if (remW == 0 && remH == 0)
+                return r;
+            return r.adjusted(remW / 2, remH / 2, -(remW - remW / 2), -(remH - remH / 2));
         }
     };
 

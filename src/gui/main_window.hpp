@@ -585,6 +585,10 @@ namespace dawn::gui
             outCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
             outCombo_->setMinimumContentsLength(10);
             refreshBtn_ = new QPushButton(ioBox_);
+            addOutBtn_ = new QPushButton(ioBox_);
+            extraOutLayout_ = new QVBoxLayout();
+            extraOutLayout_->setContentsMargins(0, 0, 0, 0);
+            extraOutLayout_->setSpacing(6);
             lowLatCheck_ = new QCheckBox(ioBox_);
             lowLatCheck_->setChecked(prefs_.lowLatency);
 
@@ -598,8 +602,10 @@ namespace dawn::gui
             ioGrid->addWidget(inCombo_, 0, 1, 1, 2);
             ioGrid->addWidget(refreshBtn_, 0, 3);
             ioGrid->addWidget(outDevLbl_, 1, 0);
-            ioGrid->addWidget(outCombo_, 1, 1, 1, 3);
-            ioGrid->addWidget(lowLatCheck_, 2, 0, 1, 4);
+            ioGrid->addWidget(outCombo_, 1, 1, 1, 2);
+            ioGrid->addWidget(addOutBtn_, 1, 3);
+            ioGrid->addLayout(extraOutLayout_, 2, 0, 1, 4);
+            ioGrid->addWidget(lowLatCheck_, 3, 0, 1, 4);
 
             auto *btnRow = new QHBoxLayout();
             btnRow->addWidget(startBtn_);
@@ -607,9 +613,15 @@ namespace dawn::gui
             btnRow->addSpacing(12);
             btnRow->addWidget(activePresetBadge_);
             btnRow->addStretch();
-            ioGrid->addLayout(btnRow, 3, 0, 1, 4);
+            ioGrid->addLayout(btnRow, 4, 0, 1, 4);
             ioGrid->setColumnStretch(1, 1);
             layout->addWidget(ioBox_);
+
+            // Restore persisted extra output device rows
+            for (int devIdx : prefs_.extraPlaybackDeviceIndices)
+            {
+                addExtraOutputRow(devIdx, false);
+            }
 
             monBox_ = new QGroupBox(page);
             auto *monGrid = new QGridLayout(monBox_);
@@ -630,7 +642,6 @@ namespace dawn::gui
             outValLbl_ = new QLabel("-inf / -inf dB", monBox_);
             pitchLbl_ = new QLabel("F0: -- Hz", monBox_);
             pitchLbl_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-            autoCalibBtn_ = new QPushButton(monBox_);
 
             monGrid->addWidget(inMeterLbl_, 0, 0);
             monGrid->addWidget(inBar_, 0, 1);
@@ -652,14 +663,15 @@ namespace dawn::gui
             monGrid->addLayout(outBars, 3, 1);
             monGrid->addWidget(outValLbl_, 3, 2);
 
-            monGrid->addWidget(pitchLbl_, 4, 0, 1, 2);
-            monGrid->addWidget(autoCalibBtn_, 4, 2);
+            monGrid->addWidget(pitchLbl_, 4, 0, 1, 3);
             monGrid->setColumnStretch(1, 1);
             layout->addWidget(monBox_);
             layout->addStretch();
 
             connect(refreshBtn_, &QPushButton::clicked, this, [this]
                     { refreshDevices(); });
+            connect(addOutBtn_, &QPushButton::clicked, this, [this]
+                    { onAddExtraOutput(); });
             connect(startBtn_, &QPushButton::clicked, this, [this]
                     { toggleLive(); });
             connect(bypassBtn_, &QPushButton::toggled, this, [this](bool on)
@@ -675,20 +687,17 @@ namespace dawn::gui
                     {
             prefs_.lowLatency = on;
             dawn::ConfigStore::savePreferences(prefs_);
-            if (host_.isRunning()) {
-                toggleLive();
-                toggleLive();
-            } });
+            restartLiveIfRunning(); });
             connect(inCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int)
                     {
             prefs_.captureDeviceIndex = inCombo_->currentData().toInt();
-            dawn::ConfigStore::savePreferences(prefs_); });
+            dawn::ConfigStore::savePreferences(prefs_);
+            restartLiveIfRunning(); });
             connect(outCombo_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int)
                     {
             prefs_.playbackDeviceIndex = outCombo_->currentData().toInt();
-            dawn::ConfigStore::savePreferences(prefs_); });
-            connect(autoCalibBtn_, &QPushButton::clicked, this, [this]
-                    { onAutoCalibratePitch(); });
+            dawn::ConfigStore::savePreferences(prefs_);
+            restartLiveIfRunning(); });
 
             return wrapInScrollArea(page);
         }
@@ -1082,7 +1091,8 @@ namespace dawn::gui
         }
 
         QLabel *addSliderRow(QFormLayout *form, std::atomic<float> &atom,
-                             float minV, float maxV, float step, const QString &suffix)
+                             float minV, float maxV, float step, const QString &suffix,
+                             QWidget *trailingWidget = nullptr)
         {
             auto *lbl = new QLabel();
             auto *row = new QWidget();
@@ -1130,6 +1140,11 @@ namespace dawn::gui
 
             h->addWidget(slider, 1);
             h->addWidget(spin);
+            if (trailingWidget)
+            {
+                trailingWidget->setParent(row);
+                h->addWidget(trailingWidget);
+            }
             form->addRow(lbl, row);
             return lbl;
         }
@@ -1173,7 +1188,10 @@ namespace dawn::gui
             auto *w = new QWidget();
             auto *form = new QFormLayout(w);
             lblInGain_ = addSliderRow(form, params_.inputGainDb, -24.0f, 24.0f, 0.5f, " dB");
-            lblInPitch_ = addSliderRow(form, params_.inputPitchOffsetSt, -12.0f, 12.0f, 0.5f, " st");
+            autoCalibBtn_ = new QPushButton(w);
+            connect(autoCalibBtn_, &QPushButton::clicked, this, [this]
+                    { onAutoCalibratePitch(); });
+            lblInPitch_ = addSliderRow(form, params_.inputPitchOffsetSt, -12.0f, 12.0f, 0.5f, " st", autoCalibBtn_);
             lblInFormant_ = addSliderRow(form, params_.inputFormantOffsetSt, -6.0f, 6.0f, 0.5f, " st");
             chkPitch1_ = addCheckRow(form, params_.pitch1Enabled);
             lblPitch1_ = addSliderRow(form, params_.pitch1Semitones, -12.0f, 12.0f, 0.5f, " st");
@@ -1250,8 +1268,8 @@ namespace dawn::gui
 
             ioBox_->setTitle(u8(s.groupRouting));
             inDevLbl_->setText(u8(s.labelInputMic));
-            outDevLbl_->setText(u8(s.labelOutputDev));
             refreshBtn_->setText(u8(s.btnRefresh));
+            addOutBtn_->setText(u8(s.btnAddOutput));
             lowLatCheck_->setText(u8(s.checkLowLatency));
             startBtn_->setText(host_.isRunning() ? u8(s.btnStopLive) : u8(s.btnStartLive));
             updateBypassVisualState();
@@ -1259,6 +1277,12 @@ namespace dawn::gui
                 inCombo_->setItemText(0, u8(s.sysDefault));
             if (outCombo_->count() > 0 && outCombo_->itemData(0).toInt() == -1)
                 outCombo_->setItemText(0, u8(s.sysDefault));
+            for (const auto &row : extraOutRows_)
+            {
+                if (row.combo->count() > 0 && row.combo->itemData(0).toInt() == -1)
+                    row.combo->setItemText(0, u8(s.sysDefault));
+            }
+            updateOutputRowLabels();
 
             monBox_->setTitle(u8(s.groupMonitor));
             inMeterLbl_->setText(u8(s.meterInputRaw));
@@ -1345,6 +1369,198 @@ namespace dawn::gui
                 if (b)
                     b->setFixedWidth(maxW);
             }
+            unifyRoutingControlWidths();
+        }
+
+        void unifyRoutingControlWidths()
+        {
+            int btnW = 72;
+            if (refreshBtn_)
+            {
+                refreshBtn_->setMinimumWidth(0);
+                refreshBtn_->setMaximumWidth(QWIDGETSIZE_MAX);
+                btnW = std::max(btnW, refreshBtn_->sizeHint().width());
+            }
+            if (addOutBtn_)
+            {
+                addOutBtn_->setMinimumWidth(0);
+                addOutBtn_->setMaximumWidth(QWIDGETSIZE_MAX);
+                btnW = std::max(btnW, addOutBtn_->sizeHint().width());
+            }
+            for (const auto &r : extraOutRows_)
+            {
+                r.removeBtn->setMinimumWidth(0);
+                r.removeBtn->setMaximumWidth(QWIDGETSIZE_MAX);
+                btnW = std::max(btnW, r.removeBtn->sizeHint().width());
+            }
+            btnW = (btnW + 3) & ~3;
+            if (refreshBtn_)
+                refreshBtn_->setFixedWidth(btnW);
+            if (addOutBtn_)
+                addOutBtn_->setFixedWidth(btnW);
+            for (const auto &r : extraOutRows_)
+                r.removeBtn->setFixedWidth(btnW);
+
+            int lblW = 0;
+            if (inDevLbl_)
+            {
+                inDevLbl_->setMinimumWidth(0);
+                lblW = std::max(lblW, inDevLbl_->sizeHint().width());
+            }
+            if (outDevLbl_)
+            {
+                outDevLbl_->setMinimumWidth(0);
+                lblW = std::max(lblW, outDevLbl_->sizeHint().width());
+            }
+            for (const auto &r : extraOutRows_)
+            {
+                r.label->setMinimumWidth(0);
+                lblW = std::max(lblW, r.label->sizeHint().width());
+            }
+            if (lblW > 0)
+            {
+                if (inDevLbl_)
+                    inDevLbl_->setMinimumWidth(lblW);
+                if (outDevLbl_)
+                    outDevLbl_->setMinimumWidth(lblW);
+                for (const auto &r : extraOutRows_)
+                    r.label->setMinimumWidth(lblW);
+            }
+        }
+
+        void updateOutputRowLabels()
+        {
+            const auto &s = S();
+            if (extraOutRows_.empty())
+            {
+                outDevLbl_->setText(u8(s.labelOutputDev));
+            }
+            else
+            {
+                outDevLbl_->setText(u8(s.labelOutputDevN).arg(1));
+                for (size_t i = 0; i < extraOutRows_.size(); ++i)
+                {
+                    extraOutRows_[i].label->setText(u8(s.labelOutputDevN).arg(static_cast<int>(i + 2)));
+                    extraOutRows_[i].removeBtn->setText(u8(s.btnRemoveOutput));
+                }
+            }
+            unifyRoutingControlWidths();
+        }
+
+        void populatePlaybackCombo(QComboBox *combo, int selectedDevIdx)
+        {
+            combo->blockSignals(true);
+            combo->clear();
+            combo->addItem(u8(S().sysDefault), -1);
+            int sel = 0;
+            for (const auto &d : lastPlaybackDevs_)
+            {
+                combo->addItem(QString("[%1] %2%3").arg(d.index).arg(QString::fromStdString(d.name)).arg(d.isDefault ? " *" : ""), d.index);
+                if (d.index == selectedDevIdx)
+                    sel = combo->count() - 1;
+            }
+            combo->setCurrentIndex(sel);
+            combo->blockSignals(false);
+        }
+
+        void syncExtraOutputsToPrefs()
+        {
+            prefs_.extraPlaybackDeviceIndices.clear();
+            for (const auto &r : extraOutRows_)
+            {
+                prefs_.extraPlaybackDeviceIndices.push_back(r.combo->currentData().toInt());
+            }
+            dawn::ConfigStore::savePreferences(prefs_);
+        }
+
+        void addExtraOutputRow(int initialDevIdx, bool saveAndApply)
+        {
+            auto *rowWidget = new QWidget(ioBox_);
+            rowWidget->setAutoFillBackground(false);
+            auto *h = new QHBoxLayout(rowWidget);
+            h->setContentsMargins(0, 0, 0, 0);
+            h->setSpacing(6);
+
+            auto *lbl = new QLabel(rowWidget);
+            auto *combo = new QComboBox(rowWidget);
+            combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            combo->setMinimumContentsLength(10);
+            auto *removeBtn = new QPushButton(rowWidget);
+
+            populatePlaybackCombo(combo, initialDevIdx);
+
+            h->addWidget(lbl);
+            h->addWidget(combo, 1);
+            h->addWidget(removeBtn);
+            extraOutLayout_->addWidget(rowWidget);
+
+            extraOutRows_.push_back({rowWidget, lbl, combo, removeBtn});
+
+            connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int)
+                    {
+                        syncExtraOutputsToPrefs();
+                        restartLiveIfRunning();
+                    });
+            connect(removeBtn, &QPushButton::clicked, this, [this, rowWidget]
+                    { removeExtraOutputRow(rowWidget); });
+
+            updateOutputRowLabels();
+            if (saveAndApply)
+            {
+                syncExtraOutputsToPrefs();
+                restartLiveIfRunning();
+            }
+        }
+
+        void onAddExtraOutput()
+        {
+            // Pick the first playback device not already selected, falling back to System Default (-1)
+            const auto used = collectAllPlaybackIndices();
+            int nextIdx = -1;
+            for (const auto &d : lastPlaybackDevs_)
+            {
+                if (std::find(used.begin(), used.end(), d.index) == used.end())
+                {
+                    nextIdx = d.index;
+                    break;
+                }
+            }
+            addExtraOutputRow(nextIdx, true);
+        }
+
+        void removeExtraOutputRow(QWidget *rowWidget)
+        {
+            auto it = std::find_if(extraOutRows_.begin(), extraOutRows_.end(),
+                                   [rowWidget](const ExtraOutputRow &r)
+                                   { return r.row == rowWidget; });
+            if (it == extraOutRows_.end())
+                return;
+            extraOutLayout_->removeWidget(rowWidget);
+            rowWidget->deleteLater();
+            extraOutRows_.erase(it);
+            updateOutputRowLabels();
+            syncExtraOutputsToPrefs();
+            restartLiveIfRunning();
+        }
+
+        std::vector<int> collectAllPlaybackIndices() const
+        {
+            std::vector<int> indices;
+            indices.push_back(outCombo_->currentData().toInt());
+            for (const auto &r : extraOutRows_)
+            {
+                indices.push_back(r.combo->currentData().toInt());
+            }
+            return indices;
+        }
+
+        void restartLiveIfRunning()
+        {
+            if (host_.isRunning())
+            {
+                toggleLive();
+                toggleLive();
+            }
         }
 
         void updateBypassVisualState()
@@ -1387,11 +1603,11 @@ namespace dawn::gui
         void refreshDevices()
         {
             inCombo_->blockSignals(true);
-            outCombo_->blockSignals(true);
             inCombo_->clear();
-            outCombo_->clear();
 
             const auto devs = dawn::enumerateAudioDevices();
+            lastPlaybackDevs_ = devs.playback;
+
             inCombo_->addItem(u8(S().sysDefault), -1);
             int selIn = 0;
             for (const auto &d : devs.capture)
@@ -1401,19 +1617,16 @@ namespace dawn::gui
                     selIn = inCombo_->count() - 1;
             }
             inCombo_->setCurrentIndex(selIn);
-
-            outCombo_->addItem(u8(S().sysDefault), -1);
-            int selOut = 0;
-            for (const auto &d : devs.playback)
-            {
-                outCombo_->addItem(QString("[%1] %2%3").arg(d.index).arg(QString::fromStdString(d.name)).arg(d.isDefault ? " *" : ""), d.index);
-                if (d.index == prefs_.playbackDeviceIndex)
-                    selOut = outCombo_->count() - 1;
-            }
-            outCombo_->setCurrentIndex(selOut);
-
             inCombo_->blockSignals(false);
-            outCombo_->blockSignals(false);
+
+            populatePlaybackCombo(outCombo_, prefs_.playbackDeviceIndex);
+            for (size_t i = 0; i < extraOutRows_.size(); ++i)
+            {
+                const int targetIdx = (i < prefs_.extraPlaybackDeviceIndices.size())
+                                          ? prefs_.extraPlaybackDeviceIndices[i]
+                                          : extraOutRows_[i].combo->currentData().toInt();
+                populatePlaybackCombo(extraOutRows_[i].combo, targetIdx);
+            }
         }
 
         void toggleLive()
@@ -1427,9 +1640,9 @@ namespace dawn::gui
                 return;
             }
             const int inDev = inCombo_->currentData().toInt();
-            const int outDev = outCombo_->currentData().toInt();
+            const auto outDevs = collectAllPlaybackIndices();
             std::string err;
-            if (host_.start(inDev, outDev, 48000, 256, prefs_.lowLatency, params_, tel_, err))
+            if (host_.start(inDev, outDevs, 48000, 256, prefs_.lowLatency, params_, tel_, err))
             {
                 startBtn_->setText(u8(S().btnStopLive));
                 updateBypassVisualState();
@@ -1525,12 +1738,24 @@ namespace dawn::gui
         QTabWidget *mainTabs_ = nullptr;
 
         // General tab
+        struct ExtraOutputRow
+        {
+            QWidget *row = nullptr;
+            QLabel *label = nullptr;
+            QComboBox *combo = nullptr;
+            QPushButton *removeBtn = nullptr;
+        };
+
         QGroupBox *ioBox_ = nullptr;
         QLabel *inDevLbl_ = nullptr;
         QLabel *outDevLbl_ = nullptr;
         QComboBox *inCombo_ = nullptr;
         QComboBox *outCombo_ = nullptr;
         QPushButton *refreshBtn_ = nullptr;
+        QPushButton *addOutBtn_ = nullptr;
+        QVBoxLayout *extraOutLayout_ = nullptr;
+        std::vector<ExtraOutputRow> extraOutRows_;
+        std::vector<dawn::AudioDeviceInfo> lastPlaybackDevs_;
         QCheckBox *lowLatCheck_ = nullptr;
         QPushButton *startBtn_ = nullptr;
         QPushButton *bypassBtn_ = nullptr;
