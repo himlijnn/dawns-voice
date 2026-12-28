@@ -1,10 +1,6 @@
 name: Build
 
 on:
-  push:
-    branches:
-      - main
-  pull_request:
   workflow_dispatch:
 
 jobs:
@@ -77,6 +73,9 @@ jobs:
           QT_PREFIX="$(brew --prefix qt@6)"
           cmake --preset release -DCMAKE_PREFIX_PATH="$QT_PREFIX" -DDAWN_APP_VERSION="$VER"
           cmake --build --preset release
+          if [ -f build/libshine.dylib ]; then
+            cp build/libshine.dylib build/DawnsVoice.app/Contents/MacOS/
+          fi
           "$QT_PREFIX/bin/macdeployqt" build/DawnsVoice.app
           codesign --force --deep --sign - build/DawnsVoice.app
           mkdir -p dist/stage
@@ -92,6 +91,9 @@ jobs:
           cmake --build --preset release
           mkdir -p dist/stage
           cp build/DawnsVoice dist/stage/
+          if [ -f build/libshine.so ]; then
+            cp build/libshine.so dist/stage/
+          fi
           (cd dist/stage && zip -r "../DawnsVoice_${VER}_Linux_x64.zip" .)
 
       - name: Upload packaged ZIP artifact
