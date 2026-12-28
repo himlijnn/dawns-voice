@@ -17,24 +17,39 @@
 
 ## 功能
 
-- 实时音频处理链（可调节 STFT 分析窗口以权衡延迟与质量）
-- 多输出设备支持（可同时输出至虚拟声卡与耳机监听）
+- 实时音频处理链
+  - 可调节 STFT 分析窗口以权衡延迟与质量
+- 多输出设备支持
+  - 可同时输出至虚拟声卡与耳机监听
 - AI 降噪与语音激活
 - 批量音频文件处理
 - 全局自定义快捷键
 - 内置默认预设，支持修改参数和切换预设
+
+将光标置于各参数选项上可查看详细说明。
 
 ## 快速开始
 
 在 [Releases](https://github.com/himlijnn/dawns-voice/releases) 下载最新构建版并运行。
 
 > [!TIP]
+> 为达到最佳效果，使用前请按需修改选项并测试。
 > - **分析窗口**：默认 50 ms。数值高时处理质量更好，但输出延迟更高；音频处理期间数值锁定。
-> - **虚拟声卡与监听**：将本软件的输出设备选为虚拟声卡输入端，再在 OBS 等语音软件中将麦克风选为虚拟声卡输出端；实时监听时建议佩戴耳机。
 > - **降噪与门控**：安静环境或出现吞字时，适当调低 **VAD 触发阈值** 与 **噪声门门限阈值**。
 > - **音高匹配**：原声偏低可调高**输入音高偏置**（如成年男性约 6.0 st）。
 > - **清晰度**：**目标采样率**默认 12800 Hz，若直播时声音模糊可调至 16000 Hz 左右。
-> - **后台运行**：关闭窗口默认最小化到系统托盘，托盘图标会指示当前状态，右键可直接切换预设。
+> - **后台运行**：关闭窗口默认最小化到系统托盘，托盘图标会指示当前状态。
+
+### 示例：接入 OBS Studio
+
+安装任意虚拟声卡软件，以 Windows 下的 [VB-Cable](https://vb-audio.com/Cable/) 为例。
+
+在**通用**选项卡中配置音频路由：
+- 输入设备：`你的麦克风`
+- 输出设备：`CABLE Input (VB-Audio Virtual Cable)`
+- 新增输出（可选）：`你的耳机` 用于实时监听
+
+点击**启动处理**后，在 OBS Studio 的**设置 > 音频 > 麦克风/辅助音频**中选择 `CABLE Output (VB-Audio Virtual Cable)` 即可。
 
 ## 从源码构建
 
@@ -63,7 +78,5 @@ cmake --workflow --preset release
 - [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) - MIT
 - [stb](https://github.com/nothings/stb) - MIT
 - [Vorbis](https://github.com/xiph/vorbis) - BSD-3-Clause
-
-
 
 软件图标由 lijnn 独立创作，基于游戏 vivid/stasis 的原创角色 Dawn Hisomeru。

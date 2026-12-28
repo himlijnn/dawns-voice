@@ -452,7 +452,7 @@ namespace dawn::i18n
 
             "Preset Management",
             "Active Preset:",
-            "Tip: Hover over any parameter to view detailed explanations.",
+            "Hover over any parameter to view detailed explanations.",
             "Save",
             "Save As...",
             "Delete",
