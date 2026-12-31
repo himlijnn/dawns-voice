@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="misc/icon.png" width="96" />
+<img src="misc/icon_512.png" width="128" />
 
 <p></p>
 
